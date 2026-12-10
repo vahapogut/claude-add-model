@@ -71,6 +71,10 @@ The app screenshots show demo data and are produced by `npm run e2e`, which driv
 |---|---|
 | ![Requests with results, durations, and token counts](assets/requests.png) | ![Three setup steps and export options](assets/claude-desktop.png) |
 
+**Claude Code terminal and IDE setup**
+
+![Model Bridge's Claude Code page with separate Desktop and CLI/IDE setup instructions](assets/claude-code-cli.png)
+
 **Claude Desktop Code model picker**
 
 ![Claude Desktop Code tab with the DeepSeek V4.1 Flash gateway model selected](assets/claude-desktop-code-model-picker.png)
@@ -157,10 +161,10 @@ The exported file looks like this:
 
 The Claude Desktop setup above also configures Code sessions started in Desktop. Desktop passes its third-party inference provider settings to those sessions. Open the Code tab's model picker and choose **More models**. If **Let Claude Desktop read the model list from the gateway** is off, export and import again after model changes. If it is on, restart Desktop to refresh the list.
 
-#### Claude Code CLI and IDE
+#### Claude Code terminal and IDE
 
 1. Start the gateway, then open **Claude Code** in Model Bridge and select **Configure CLI and IDE**. The app merges the gateway URL, local access token, and model discovery settings into your Claude Code user settings file (`%USERPROFILE%\.claude\settings.json`, or the directory in `CLAUDE_CONFIG_DIR`).
-2. Restart the CLI or IDE session, open `/model`, and choose **More models**. Enabled gateway routes appear there; restart after adding, removing, or renaming a model to refresh the list.
+2. Restart the terminal or IDE session. In a terminal, start Claude Code with `claude`, enter `/model`, and choose **More models**. Enabled gateway routes appear there; restart after adding, removing, or renaming a model to refresh the list.
 
 This is Claude Code's documented gateway integration, not reverse engineering. It applies to CLI and IDE sessions, not Claude Desktop's Code tab. The gateway token is stored as plain text in Claude Code's `settings.json` and should be kept private. An existing managed model allowlist or a `modelPicker` setting that replaces built-in options can affect which models appear.
 

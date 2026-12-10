@@ -71,6 +71,10 @@ Uygulama ekran görüntülerindeki veriler demodur. Bunları gerçek uygulamayı
 |---|---|
 | ![Sonuç, süre ve token sayılarıyla istekler](assets/requests.png) | ![Üç kurulum adımı ve dışa aktarma seçenekleri](assets/claude-desktop.png) |
 
+**Claude Code terminali ve IDE kurulumu**
+
+![Model Bridge Claude Code sayfasında Desktop ve CLI/IDE için ayrı kurulum yönergeleri](assets/claude-code-cli.png)
+
 **Claude Desktop Code model seçicisi**
 
 ![Claude Desktop Code sekmesinde seçili DeepSeek V4.1 Flash gateway modeli](assets/claude-desktop-code-model-picker.png)
@@ -157,10 +161,10 @@ Dışa aktarılan dosya şöyle görünür:
 
 Yukarıdaki Claude Desktop kurulumu, Desktop içinden başlatılan Code oturumlarını da yapılandırır. Desktop üçüncü taraf inference sağlayıcı ayarlarını bu oturumlara aktarır. Code sekmesindeki model seçicisini açıp **More models** seçeneğine gir. **Let Claude Desktop read the model list from the gateway** kapalıysa model değişikliklerinden sonra yapılandırmayı yeniden dışa aktarıp içe aktar. Açıksa listeyi yenilemek için Desktop'ı yeniden başlat.
 
-#### Claude Code CLI ve IDE
+#### Claude Code terminali ve IDE
 
 1. Gateway'i başlat. Model Bridge'de **Claude Code** sayfasını açıp **Configure CLI and IDE** düğmesini seç. Uygulama gateway URL'sini, yerel erişim anahtarını ve model keşif ayarlarını Claude Code kullanıcı ayar dosyana ekler (`%USERPROFILE%\.claude\settings.json`; `CLAUDE_CONFIG_DIR` tanımlıysa o klasör kullanılır).
-2. CLI veya IDE oturumunu yeniden başlat, `/model` komutunu aç ve **More models** seçeneğine gir. Etkin gateway modelleri listelenir; model ekleyince, kaldırınca veya adını değiştirince listeyi yenilemek için oturumu yeniden başlat.
+2. Terminal veya IDE oturumunu yeniden başlat. Terminalde `claude` komutunu çalıştır, ardından `/model` yazıp **More models** seçeneğini seç. Etkin gateway modelleri listelenir; model ekleyince, kaldırınca veya adını değiştirince listeyi yenilemek için oturumu yeniden başlat.
 
 CLI/IDE bağlantısı Claude Code'un belgelenmiş gateway entegrasyonunu kullanır, tersine mühendislik yapmaz. Bu ayar Claude Desktop'taki Code sekmesine uygulanmaz. Gateway anahtarı Claude Code'un `settings.json` dosyasına düz metin olarak yazılır; dosyayı gizli tut. Yönetilen model izin listesi veya yerleşik seçenekleri değiştiren bir `modelPicker` ayarı CLI/IDE seçicisindeki modelleri etkileyebilir.
 
