@@ -1,0 +1,66 @@
+{
+  "name": "claude-desktop-model-bridge",
+  "version": "0.2.0",
+  "private": true,
+  "author": "vahapogut",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/vahapogut/claude-add-model.git"
+  },
+  "homepage": "https://github.com/vahapogut/claude-add-model#readme",
+  "bugs": {
+    "url": "https://github.com/vahapogut/claude-add-model/issues"
+  },
+  "description": "Custom providers and models for Claude Desktop through a local gateway",
+  "license": "Apache-2.0",
+  "main": "dist/main/main.js",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json && node scripts/build.mjs",
+    "dev": "npm run build && electron .",
+    "start": "electron .",
+    "smoke": "npm run build && node scripts/smoke.cjs",
+    "e2e": "npm run build && electron scripts/e2e.cjs",
+    "icon": "node scripts/make-icon.mjs",
+    "package:win": "npm run build && electron-builder --win nsis",
+    "package:portable": "npm run build && electron-builder --win portable"
+  },
+  "devDependencies": {
+    "@types/node": "^22.19.0",
+    "electron": "^45.7.0",
+    "electron-builder": "26.18.0",
+    "typescript": "^5.9.3"
+  },
+  "overrides": {
+    "glob": "14.0.6",
+    "minimatch": "11.0.12",
+    "rimraf": "6.1.4",
+    "tar": "8.0.2"
+  },
+  "build": {
+    "appId": "com.desktopmodelbridge.app",
+    "productName": "Model Bridge",
+    "files": [
+      "dist/**/*",
+      "package.json",
+      "LICENSE"
+    ],
+    "directories": {
+      "output": "release"
+    },
+    "win": {
+      "target": [
+        "nsis"
+      ],
+      "artifactName": "Model-Bridge-Setup-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true
+    }
+  }
+}

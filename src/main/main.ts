@@ -1,0 +1,380 @@
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, safeStorage, shell, Tray, type IpcMainInvokeEvent, type NativeImage } from "electron";
+import { chmod, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
+import { dirname, isAbsolute, join } from "node:path";
+import { APP_VERSION, DEFAULT_SETTINGS, type AppSettings, type RequestLogEntry, type ResolvedProfile } from "../config";
+import { desktopGatewayModelId, discoverProviderModels, listCandidates, probeRoute, startGateway, type GatewayHandle } from "../gateway";
+import { deleteProfile, getProfileWithSecret, publicProfile, readSettings, readStore, resolveEnabledProfiles, saveProfile, setProfileEnabled, writeSettings } from "./store";
+import { PROVIDERS } from "../providers";
+
+const GATEWAY_PORT = 4317;
+const MAX_LOG_ENTRIES = 300;
+const CONFIG_DOCS = "https://claude.com/docs/third-party/claude-desktop/in-app-configuration";
+const CLAUDE_CODE_DOCS = "https://code.claude.com/docs/en/llm-gateway-protocol";
+
+// Lets a development or screenshot run keep its data apart from the installed app's.
+const dataOverride = process.env.MODEL_BRIDGE_USER_DATA;
+if (dataOverride) app.setPath("userData", dataOverride);
+
+let mainWindow: BrowserWindow | null = null;
+let tray: Tray | null = null;
+let gateway: GatewayHandle | null = null;
+let activeProfiles: ResolvedProfile[] = [];
+let settings: AppSettings = { ...DEFAULT_SETTINGS };
+let logs: RequestLogEntry[] = [];
+let gatewayError = "";
+let isQuitting = false;
+let icon: NativeImage | null = null;
+
+app.setAppUserModelId("com.desktopmodelbridge.app");
+
+if (!app.requestSingleInstanceLock()) app.quit();
+else {
+  app.on("second-instance", showWindow);
+  app.on("before-quit", () => { isQuitting = true; });
+  app.on("window-all-closed", () => {
+    void stopActiveGateway().finally(() => { if (process.platform !== "darwin") app.quit(); });
+  });
+  void app.whenReady().then(boot);
+}
+
+async function boot(): Promise<void> {
+  settings = await readSettings();
+  registerIpc();
+  createTray();
+  createWindow(!process.argv.includes("--hidden"));
+  applyLoginItem();
+  app.on("activate", showWindow);
+  if (!settings.autoStartGateway) return;
+  try { if (listCandidates(await resolveEnabledProfiles()).length) await startGatewayNow(); }
+  catch (error) { gatewayError = messageOf(error); pushStatus(); }
+}
+
+function assertTrusted(event: IpcMainInvokeEvent): void {
+  if (!mainWindow || event.sender !== mainWindow.webContents) throw new Error("Untrusted application request.");
+}
+
+function appIcon(): NativeImage {
+  icon ??= nativeImage.createFromPath(join(__dirname, "..", "icon.png"));
+  return icon;
+}
+
+function createWindow(show: boolean): void {
+  mainWindow = new BrowserWindow({
+    width: 1280,
+    height: 860,
+    minWidth: 1040,
+    minHeight: 700,
+    backgroundColor: "#050507",
+    title: "Model Bridge",
+    icon: appIcon(),
+    frame: false,
+    show: false,
+    webPreferences: {
+      preload: join(__dirname, "preload.cjs"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true
+    }
+  });
+  void mainWindow.loadFile(join(__dirname, "..", "renderer", "index.html"));
+  mainWindow.once("ready-to-show", () => { if (show) mainWindow?.show(); });
+  // With the gateway running, closing the window keeps the app in the tray so Claude Desktop stays connected.
+  mainWindow.on("close", (event) => {
+    if (isQuitting || !settings.minimizeToTray || !gateway || !tray) return;
+    event.preventDefault();
+    mainWindow?.hide();
+  });
+  mainWindow.on("closed", () => { mainWindow = null; });
+}
+
+function showWindow(): void {
+  if (!mainWindow) { createWindow(true); return; }
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+}
+
+function createTray(): void {
+  const image = appIcon();
+  if (image.isEmpty()) return;
+  tray = new Tray(image.resize({ width: 16, height: 16 }));
+  tray.on("click", showWindow);
+  refreshTray();
+}
+
+function refreshTray(): void {
+  if (!tray) return;
+  tray.setToolTip(gateway ? `Model Bridge · gateway on 127.0.0.1:${GATEWAY_PORT}` : "Model Bridge · gateway stopped");
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: "Open Model Bridge", click: showWindow },
+    { label: gateway ? "Stop gateway" : "Start gateway", click: () => { void (gateway ? stopActiveGateway() : startGatewayNow()).catch(() => undefined); } },
+    { type: "separator" },
+    { label: "Quit", click: () => { isQuitting = true; app.quit(); } }
+  ]));
+}
+
+function pushStatus(): void {
+  refreshTray();
+  mainWindow?.webContents.send("gateway:status", { isRunning: gateway !== null, error: gatewayError });
+}
+
+function pushLog(entry: RequestLogEntry): void {
+  logs.unshift(entry);
+  if (logs.length > MAX_LOG_ENTRIES) logs.length = MAX_LOG_ENTRIES;
+  mainWindow?.webContents.send("log:entry", entry);
+}
+
+function applyLoginItem(): void {
+  if (app.isPackaged) app.setLoginItemSettings({ openAtLogin: settings.launchAtLogin, args: ["--hidden"] });
+}
+
+async function startGatewayNow(): Promise<void> {
+  if (gateway) return;
+  try {
+    activeProfiles = await resolveEnabledProfiles();
+    gateway = await startGateway({ port: GATEWAY_PORT, gatewayToken: await getLocalGatewayState(), profiles: () => activeProfiles, onLog: pushLog });
+    gatewayError = "";
+  } catch (error) {
+    gatewayError = isErrno(error, "EADDRINUSE") ? `Port ${GATEWAY_PORT} is already in use by another program.` : messageOf(error);
+    throw new Error(gatewayError);
+  } finally { pushStatus(); }
+}
+
+async function stopActiveGateway(): Promise<void> {
+  if (!gateway) return;
+  const handle = gateway;
+  gateway = null;
+  await handle.close().catch(() => undefined);
+  pushStatus();
+}
+
+/** The running gateway reads this list on every request, so edits apply without a restart. */
+async function syncProfiles(): Promise<void> {
+  if (gateway) activeProfiles = await resolveEnabledProfiles();
+}
+
+async function publicProfiles() { return (await readStore()).profiles.map(publicProfile); }
+
+async function buildDesktopConfig(): Promise<Record<string, unknown>> {
+  const routes = (await readStore()).profiles.filter((profile) => profile.enabled).flatMap((profile) => profile.models.filter((model) => model.enabled).map((model) => ({ profileId: profile.id, model })));
+  if (!routes.length) throw new Error("Enable at least one model route before exporting.");
+  const config: Record<string, unknown> = {
+    inferenceProvider: "gateway",
+    inferenceCredentialKind: "static",
+    inferenceGatewayBaseUrl: `http://127.0.0.1:${GATEWAY_PORT}`,
+    inferenceGatewayApiKey: await getLocalGatewayState(),
+    inferenceGatewayAuthScheme: "bearer",
+    modelDiscoveryEnabled: settings.liveDiscovery
+  };
+  // Claude Desktop validates route IDs before applying behavesAs, so export a stable Claude-shaped ID and route it back to the internal alias.
+  if (!settings.liveDiscovery) config.inferenceModels = routes.map(({ profileId, model }) => ({
+    name: desktopGatewayModelId(profileId, model),
+    labelOverride: model.displayName || model.desktopModelId,
+    behavesAs: model.behavesAs,
+    ...(model.supports1m ? { supports1m: true } : {}),
+    ...(model.maxEffort ? { maxEffort: model.maxEffort } : {})
+  }));
+  if (settings.disableToolSearch) config.toolSearchEnabled = false;
+  if (settings.disableAutoModeChecks) config.inferenceGatewayAutoModeServerChecks = false;
+  return config;
+}
+
+function registerIpc(): void {
+  ipcMain.handle("app:state", async (event) => {
+    assertTrusted(event);
+    return {
+      profiles: await publicProfiles(),
+      isRunning: gateway !== null,
+      gatewayError,
+      port: GATEWAY_PORT,
+      keyStorageAvailable: safeStorage.isEncryptionAvailable(),
+      settings,
+      version: APP_VERSION,
+      launchAtLoginAvailable: app.isPackaged
+    };
+  });
+
+  ipcMain.handle("app:presets", (event) => {
+    assertTrusted(event);
+    return PROVIDERS;
+  });
+
+  ipcMain.handle("provider:discover", async (event, input: unknown) => {
+    assertTrusted(event);
+    if (typeof input !== "object" || input === null || Array.isArray(input)) throw new Error("Provider discovery options are invalid.");
+    const data = input as Record<string, unknown>;
+    if (data.apiFormat !== "anthropic" && data.apiFormat !== "openai" && data.apiFormat !== "responses" && data.apiFormat !== "google") throw new Error("Select a provider API format first.");
+    if (data.auth !== "bearer" && data.auth !== "x-api-key" && data.auth !== "google-api-key" && data.auth !== "none") throw new Error("Select a supported authentication method.");
+    if (typeof data.upstreamBaseUrl !== "string" || !data.upstreamBaseUrl.trim()) throw new Error("Enter the provider API URL first.");
+    let secret = typeof data.secret === "string" ? data.secret.trim() : "";
+    if (!secret && data.auth !== "none" && typeof data.profileId === "string") secret = (await getProfileWithSecret(data.profileId)).secret ?? "";
+    if (data.auth !== "none" && !secret) throw new Error("Enter or save the provider API key before discovering models.");
+    return discoverProviderModels({ apiFormat: data.apiFormat, auth: data.auth, upstreamBaseUrl: data.upstreamBaseUrl, ...(secret ? { secret } : {}) });
+  });
+
+  ipcMain.handle("route:test", async (event, profileId: string, alias: string) => {
+    assertTrusted(event);
+    const resolved = await getProfileWithSecret(profileId);
+    const route = resolved.profile.models.find((model) => model.desktopModelId === alias);
+    if (!route) throw new Error("Save the profile before testing this route.");
+    return probeRoute({ resolved, route });
+  });
+
+  ipcMain.handle("profile:save", async (event, payload: unknown) => {
+    assertTrusted(event);
+    const profile = await saveProfile(payload);
+    await syncProfiles();
+    return { profile, profiles: await publicProfiles() };
+  });
+
+  ipcMain.handle("profile:toggle", async (event, id: string, enabled: boolean) => {
+    assertTrusted(event);
+    await setProfileEnabled(id, enabled === true);
+    await syncProfiles();
+    return publicProfiles();
+  });
+
+  ipcMain.handle("profile:delete", async (event, id: string) => {
+    assertTrusted(event);
+    await deleteProfile(id);
+    await syncProfiles();
+    return publicProfiles();
+  });
+
+  ipcMain.handle("gateway:start", async (event) => {
+    assertTrusted(event);
+    await startGatewayNow();
+    return true;
+  });
+
+  ipcMain.handle("gateway:stop", async (event) => {
+    assertTrusted(event);
+    await stopActiveGateway();
+    return true;
+  });
+
+  ipcMain.handle("config:export", async (event) => {
+    assertTrusted(event);
+    const config = await buildDesktopConfig();
+    const owner = mainWindow;
+    if (!owner) throw new Error("The application window is not available.");
+    const result = await dialog.showSaveDialog(owner, {
+      title: "Export Claude Desktop configuration",
+      defaultPath: "claude-desktop-model-bridge.json",
+      filters: [{ name: "JSON configuration", extensions: ["json"] }]
+    });
+    if (result.canceled || !result.filePath) return { canceled: true };
+    await writeFile(result.filePath, `${JSON.stringify(config, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+    if (process.platform !== "win32") await chmod(result.filePath, 0o600);
+    const models = Array.isArray(config.inferenceModels) ? config.inferenceModels.length : listCandidates(await resolveEnabledProfiles()).length;
+    return { canceled: false, filePath: result.filePath, models };
+  });
+
+  ipcMain.handle("claude-code:configure", async (event) => {
+    assertTrusted(event);
+    return configureClaudeCode();
+  });
+
+  ipcMain.handle("log:list", (event) => { assertTrusted(event); return logs; });
+  ipcMain.handle("log:clear", (event) => { assertTrusted(event); logs = []; return true; });
+
+  ipcMain.handle("settings:update", async (event, patch: unknown) => {
+    assertTrusted(event);
+    settings = await writeSettings(settings, patch);
+    applyLoginItem();
+    return settings;
+  });
+
+  ipcMain.handle("app:open-docs", async (event) => {
+    assertTrusted(event);
+    await shell.openExternal(CONFIG_DOCS);
+  });
+
+  ipcMain.handle("app:open-claude-code-docs", async (event) => {
+    assertTrusted(event);
+    await shell.openExternal(CLAUDE_CODE_DOCS);
+  });
+
+  ipcMain.handle("window:minimize", (event) => { assertTrusted(event); mainWindow?.minimize(); });
+  ipcMain.handle("window:toggle-maximize", (event) => { assertTrusted(event); if (mainWindow?.isMaximized()) mainWindow.unmaximize(); else mainWindow?.maximize(); });
+  ipcMain.handle("window:close", (event) => { assertTrusted(event); mainWindow?.close(); });
+}
+
+async function configureClaudeCode(): Promise<{ settingsPath: string; models: number }> {
+  const profiles = (await readStore()).profiles;
+  const routes = profiles.filter((profile) => profile.enabled).flatMap((profile) => profile.models.filter((model) => model.enabled));
+  if (!routes.length) throw new Error("Enable at least one model route before connecting Claude Code.");
+
+  const settingsPath = claudeCodeSettingsPath();
+  let settingsFile: Record<string, unknown> = {};
+  try {
+    const parsed: unknown = JSON.parse(await readFile(settingsPath, "utf8"));
+    if (!isRecord(parsed)) throw new Error("Claude Code settings must contain a JSON object.");
+    settingsFile = parsed;
+  } catch (error) {
+    if (!isErrno(error, "ENOENT")) throw error;
+  }
+
+  const currentEnv = settingsFile.env;
+  if (currentEnv !== undefined && !isRecord(currentEnv)) throw new Error("Claude Code settings contain an invalid env object; no changes were written.");
+  const env: Record<string, unknown> = currentEnv && isRecord(currentEnv) ? { ...currentEnv } : {};
+  env.ANTHROPIC_BASE_URL = `http://127.0.0.1:${GATEWAY_PORT}`;
+  env.ANTHROPIC_AUTH_TOKEN = await getLocalGatewayState();
+  env.CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY = "1";
+  env.ANTHROPIC_CUSTOM_HEADERS = withClaudeCodeMarker(env.ANTHROPIC_CUSTOM_HEADERS);
+  settingsFile.env = env;
+  await writeClaudeCodeSettings(settingsPath, settingsFile);
+  return { settingsPath, models: routes.length };
+}
+
+function claudeCodeSettingsPath(): string {
+  const configDir = process.env.CLAUDE_CONFIG_DIR?.trim();
+  const root = configDir && isAbsolute(configDir) ? configDir : join(app.getPath("home"), ".claude");
+  return join(root, "settings.json");
+}
+
+function withClaudeCodeMarker(value: unknown): string {
+  if (value !== undefined && typeof value !== "string") throw new Error("Claude Code's ANTHROPIC_CUSTOM_HEADERS value must be text; no changes were written.");
+  const lines = (typeof value === "string" ? value : "").split(/\r?\n/).filter((line) => !/^\s*x-model-bridge-client\s*:/i.test(line));
+  lines.push("X-Model-Bridge-Client: claude-code");
+  return lines.filter(Boolean).join("\n");
+}
+
+async function writeClaudeCodeSettings(path: string, value: Record<string, unknown>): Promise<void> {
+  await mkdir(dirname(path), { recursive: true });
+  const temporaryPath = `${path}.${randomBytes(8).toString("hex")}.tmp`;
+  try {
+    await writeFile(temporaryPath, `${JSON.stringify(value, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+    await rename(temporaryPath, path);
+    if (process.platform !== "win32") await chmod(path, 0o600);
+  } catch (error) {
+    await unlink(temporaryPath).catch(() => undefined);
+    throw error;
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+async function getLocalGatewayState(): Promise<string> {
+  if (!safeStorage.isEncryptionAvailable()) throw new Error("OS-protected key storage is unavailable. Enable the system keychain and restart the app.");
+  const path = join(app.getPath("userData"), "gateway-state.json");
+  try {
+    const parsed: unknown = JSON.parse(await readFile(path, "utf8"));
+    if (typeof parsed === "object" && parsed !== null && "encryptedToken" in parsed && typeof parsed.encryptedToken === "string") {
+      return safeStorage.decryptString(Buffer.from(parsed.encryptedToken, "base64"));
+    }
+  } catch (error) {
+    if (!isErrno(error, "ENOENT")) throw error;
+  }
+  const token = randomBytes(32).toString("base64url");
+  const encryptedToken = safeStorage.encryptString(token).toString("base64");
+  await writeFile(path, `${JSON.stringify({ encryptedToken })}\n`, { encoding: "utf8", mode: 0o600 });
+  if (process.platform !== "win32") await chmod(path, 0o600);
+  return token;
+}
+
+function messageOf(error: unknown): string { return error instanceof Error ? error.message : "The local gateway could not be started."; }
+function isErrno(error: unknown, code: string): boolean { return typeof error === "object" && error !== null && "code" in error && (error as NodeJS.ErrnoException).code === code; }

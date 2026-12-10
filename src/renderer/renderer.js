@@ -1,0 +1,491 @@
+const api = window.modelBridge;
+const $ = (id) => document.getElementById(id);
+
+const DEFAULT_BEHAVIOR = "claude-sonnet-5";
+const MAX_MODELS = 100;
+const FORMAT_NAMES = { openai: "OpenAI compatible", responses: "OpenAI Responses", anthropic: "Anthropic", google: "Gemini" };
+const TITLES = { dashboard: "Dashboard", models: "Models", providers: "Providers", requests: "Requests", desktop: "Claude Desktop", code: "Claude Code", settings: "Settings" };
+
+const state = { profiles: [], presets: [], logs: [], settings: {}, isRunning: false, gatewayError: "", keyStorageAvailable: false, port: 4317, launchAtLoginAvailable: false };
+const testResults = new Map(); // alias -> { ok, text }
+const testing = new Set(); // aliases with a test in flight
+const picked = new Set(); // provider model IDs ticked in the fetch list
+let fetched = []; // [{ id, added }] from the last fetch
+let query = "";
+let editingProviderId = null;
+let editingModel = null; // { profileId, alias } while an existing model is open
+let toastTimer;
+
+// ---------- small helpers ----------
+
+/** Builds an element. Text always goes through textContent, so provider data is never parsed as markup. */
+function h(tag, props, ...children) {
+  const el = document.createElement(tag);
+  for (const [key, value] of Object.entries(props || {})) {
+    if (value === undefined || value === null || value === false) continue;
+    if (key === "class") el.className = value;
+    else if (key === "text") el.textContent = value;
+    else if (key === "dataset") Object.assign(el.dataset, value);
+    else if (key.startsWith("on")) el.addEventListener(key.slice(2), value);
+    else if (key === "value" || key === "checked" || key === "disabled") el[key] = value;
+    else el.setAttribute(key, value === true ? "" : String(value));
+  }
+  for (const child of children.flat(Infinity)) if (child !== undefined && child !== null && child !== false) el.append(child);
+  return el;
+}
+const button = (label, onclick, options = {}) => h("button", { class: `btn${options.small ? " btn-sm" : ""}${options.danger ? " btn-danger" : ""}${options.primary ? " btn-primary" : ""}`, type: "button", text: label, onclick, disabled: options.disabled === true, dataset: options.action ? { action: options.action } : undefined });
+const tag = (text, tone) => h("span", { class: `tag tag-${tone}`, text });
+const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
+const formatNumber = (value) => Number(value || 0).toLocaleString("en-US");
+const formatDuration = (ms) => ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`;
+const failed = (entry) => entry.status >= 400 && entry.status !== 499;
+const listedModels = () => state.profiles.filter((profile) => profile.enabled).flatMap((profile) => profile.models.filter((model) => model.enabled).map((model) => ({ profile, model })));
+const profileById = (id) => state.profiles.find((profile) => profile.id === id);
+
+function notify(message, error = false) {
+  const toast = $("toast"); toast.textContent = message; toast.classList.toggle("error", error); toast.classList.add("show");
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => toast.classList.remove("show"), error ? 7000 : 4500);
+}
+/** Wraps an action so a rejected call becomes a message instead of an unhandled rejection. */
+const guard = (action) => async (...args) => { try { await action(...args); } catch (error) { notify(error.message || "That did not work. Try again.", true); } };
+
+function setTab(name) {
+  for (const section of document.querySelectorAll(".section")) section.classList.toggle("active", section.id === `sec-${name}`);
+  for (const item of document.querySelectorAll(".nav-item")) item.classList.toggle("active", item.dataset.tab === name);
+  $("page-title").textContent = TITLES[name]; $("content").scrollTop = 0;
+}
+function showModal(id) { $(id).classList.remove("hidden"); }
+function hideModals() { for (const modal of document.querySelectorAll(".modal-backdrop")) modal.classList.add("hidden"); }
+
+// ---------- saving ----------
+
+/** Saves a provider with some fields replaced. A blank secret keeps the stored key. */
+async function saveProfileWith(profile, overrides = {}) {
+  const result = await api.saveProfile({
+    id: profile.id, label: profile.label, providerPreset: profile.providerId, apiFormat: profile.apiFormat, auth: profile.auth,
+    upstreamBaseUrl: profile.upstreamBaseUrl, models: profile.models, headers: profile.headers || {}, timeoutSec: profile.timeoutSec ?? "",
+    maxRetries: profile.maxRetries ?? "", secret: "", enabled: profile.enabled, ...overrides
+  });
+  state.profiles = result.profiles; renderAll();
+  return result.profile;
+}
+function aliasFrom(modelId) {
+  let alias = (modelId.split("/").pop() || modelId).trim().replace(/\s+/g, "-").replace(/[^\w./:@+-]/g, "-").slice(0, 120);
+  if (!/^\w/.test(alias)) alias = `model-${alias}`;
+  return alias;
+}
+function uniqueAlias(base, extraTaken = [], ignore = "") {
+  const taken = new Set([...state.profiles.flatMap((profile) => profile.models.map((model) => model.desktopModelId)), ...extraTaken].filter((alias) => alias !== ignore).map((alias) => alias.toLowerCase()));
+  let alias = base; let suffix = 2;
+  while (taken.has(alias.toLowerCase())) alias = `${base}-${suffix++}`;
+  return alias;
+}
+
+// ---------- model actions ----------
+
+async function patchModel(profile, alias, patch) {
+  await saveProfileWith(profile, { models: profile.models.map((model) => model.desktopModelId === alias ? { ...model, ...patch } : model) });
+}
+async function duplicateModel(profile, alias) {
+  if (profile.models.length >= MAX_MODELS) throw new Error(`A provider holds at most ${MAX_MODELS} models.`);
+  const index = profile.models.findIndex((model) => model.desktopModelId === alias); const source = profile.models[index];
+  const copy = { ...source, desktopModelId: uniqueAlias(`${alias}-copy`), displayName: `${source.displayName || alias} copy`.slice(0, 64) };
+  await saveProfileWith(profile, { models: [...profile.models.slice(0, index + 1), copy, ...profile.models.slice(index + 1)] });
+  notify(`Duplicated as ${copy.desktopModelId}. Export again for Claude Desktop unless gateway discovery is on; restart Desktop or its Code session to refresh.`);
+}
+async function deleteModel(profile, alias) {
+  const model = profile.models.find((item) => item.desktopModelId === alias);
+  if (!window.confirm(`Delete ${model.displayName || alias} from ${profile.label}?`)) return;
+  await saveProfileWith(profile, { models: profile.models.filter((item) => item.desktopModelId !== alias) });
+  testResults.delete(alias); renderModels();
+  notify(`Deleted ${model.displayName || alias}.`);
+}
+async function testModel(profile, alias) {
+  testing.add(alias); testResults.delete(alias); renderModels();
+  try { testResults.set(alias, await runTest(profile.id, alias)); }
+  finally { testing.delete(alias); renderModels(); }
+}
+async function runTest(profileId, alias) {
+  const result = await api.testRoute(profileId, alias);
+  return { ok: result.ok, text: result.ok ? `Answered in ${formatDuration(result.durationMs)}: ${result.detail}` : `${result.status ? `HTTP ${result.status}` : "No answer"}: ${result.detail}` };
+}
+async function toggleGroup(profile) {
+  state.profiles = await api.toggleProfile(profile.id, !profile.enabled); renderAll();
+}
+async function deleteProvider(profile) {
+  if (!window.confirm(`Delete ${profile.label} and its ${plural(profile.models.length, "model")}? The saved API key is deleted too.`)) return;
+  state.profiles = await api.deleteProfile(profile.id); renderAll();
+  notify(`Deleted ${profile.label}.`);
+}
+
+// ---------- rendering ----------
+
+function matches(...texts) { return !query || texts.some((text) => (text || "").toLowerCase().includes(query)); }
+
+function renderStatus() {
+  const count = listedModels().length; const broken = Boolean(state.gatewayError) && !state.isRunning;
+  $("status-dot").className = `proxy-status-indicator ${state.isRunning ? "online" : broken ? "error" : "offline"}`;
+  $("status-text").textContent = state.isRunning ? "Running" : broken ? "Could not start" : "Stopped";
+  $("status-sub").textContent = `${plural(count, "model")} on 127.0.0.1:${state.port}`;
+  const toggle = $("toggle-gateway"); toggle.textContent = state.isRunning ? "Stop gateway" : "Start gateway";
+  toggle.className = `btn ${state.isRunning ? "btn-running" : "btn-primary"}`;
+  $("dash-gateway-dot").className = `dot${state.isRunning ? " on" : broken ? " bad" : ""}`;
+  $("dash-gateway").textContent = state.isRunning ? "Running" : broken ? "Could not start" : "Stopped";
+  $("dash-gateway-sub").textContent = broken ? state.gatewayError : `http://127.0.0.1:${state.port}`;
+  const providers = new Set(listedModels().map((item) => item.profile.id)).size;
+  $("dash-picker").textContent = `${plural(count, "model")} from ${plural(providers, "provider")}`;
+  $("dash-picker-sub").textContent = count ? "Export again for Claude Desktop unless gateway discovery is on; restart Desktop or its Code session to refresh." : "Add a provider and models to list them in connected Claude model pickers.";
+  $("export-summary").textContent = count
+    ? `${plural(count, "model")} from ${plural(providers, "provider")} will be listed. The file contains this computer's gateway key, so keep it private.`
+    : "Add a provider with at least one listed model first.";
+  for (const id of ["export-config", "export-config-chip"]) $(id).disabled = !count || !state.keyStorageAvailable;
+  $("models-badge").textContent = String(count);
+}
+
+function requestRow(entry, full) {
+  const tone = entry.status === 499 ? "muted" : failed(entry) ? "red" : "green";
+  const notes = [];
+  if (entry.fallbackFrom) notes.push(`Answered in place of ${entry.fallbackFrom}`);
+  if (entry.attempts > 1) notes.push(`${entry.attempts} attempts`);
+  if (entry.error) notes.push(entry.error);
+  return h("tr", {},
+    h("td", { class: "time", text: new Date(entry.time).toLocaleTimeString([], { hour12: false }) }),
+    h("td", { class: "mono", text: entry.model }),
+    h("td", { text: entry.provider }),
+    full ? h("td", {}, tag(FORMAT_NAMES[entry.format] || entry.format, "accent")) : null,
+    h("td", {}, tag(entry.status === 499 ? "Stopped" : String(entry.status), tone)),
+    h("td", { class: "num", text: formatDuration(entry.durationMs) }),
+    h("td", { class: "num", text: formatNumber(entry.inputTokens) }),
+    h("td", { class: "num", text: formatNumber(entry.outputTokens) }),
+    full ? h("td", { class: "notes", text: notes.join(". ") }) : null);
+}
+
+function renderDashboard() {
+  const logs = state.logs; const totalIn = logs.reduce((sum, entry) => sum + entry.inputTokens, 0); const totalOut = logs.reduce((sum, entry) => sum + entry.outputTokens, 0);
+  const durations = logs.filter((entry) => entry.status < 400).map((entry) => entry.durationMs).sort((a, b) => a - b);
+  $("stat-requests").textContent = formatNumber(logs.length); $("stat-tokens").textContent = formatNumber(totalIn + totalOut);
+  $("stat-in").textContent = formatNumber(totalIn); $("stat-out").textContent = formatNumber(totalOut);
+  $("stat-latency").textContent = durations.length ? formatDuration(durations[Math.floor(durations.length / 2)]) : "–";
+  $("stat-errors").textContent = formatNumber(logs.filter(failed).length);
+  const listed = listedModels();
+  $("picker-body").replaceChildren(...listed.map(({ profile, model }) => h("tr", {},
+    h("td", { class: "strong", text: model.displayName || model.desktopModelId }),
+    h("td", { class: "mono", text: model.desktopModelId }),
+    h("td", { text: profile.label }),
+    h("td", { class: "mono", text: model.upstreamModelId }),
+    h("td", { class: "mono", text: model.behavesAs }))));
+  $("picker-empty").classList.toggle("hidden", listed.length > 0);
+  $("recent-body").replaceChildren(...logs.slice(0, 6).map((entry) => requestRow(entry, false)));
+  $("recent-empty").classList.toggle("hidden", logs.length > 0);
+}
+
+function modelRow(profile, model) {
+  const alias = model.desktopModelId; const result = testResults.get(alias); const busy = testing.has(alias);
+  return h("div", { class: `mm-row${model.enabled ? "" : " off"}`, dataset: { alias } },
+    h("div", {},
+      h("div", { class: "mm-name" },
+        h("b", { text: model.displayName || alias }), h("code", { text: alias }),
+        model.enabled ? null : tag("Disabled", "muted"),
+        model.supports1m ? tag("1M context", "blue") : null,
+        model.maxEffort ? tag(`effort up to ${model.maxEffort}`, "yellow") : null,
+        model.fallbacks?.length ? tag(`falls back to ${model.fallbacks.join(", ")}`, "accent") : null),
+      h("div", { class: "mm-id" }, h("span", { text: model.upstreamModelId }), ` behaves like ${model.behavesAs}`),
+      result ? h("div", { class: `mm-result${result.ok ? "" : " failed"}`, text: result.text }) : null),
+    h("div", { class: "btn-row" },
+      button(model.enabled ? "Disable" : "Enable", guard(() => patchModel(profile, alias, { enabled: !model.enabled })), { action: "toggle" }),
+      button(busy ? "Testing…" : "Test", guard(() => testModel(profile, alias)), { action: "test", disabled: busy }),
+      button("Edit", () => openModelModal({ profileId: profile.id, alias }), { action: "edit" }),
+      button("Duplicate", guard(() => duplicateModel(profile, alias)), { action: "duplicate" }),
+      button("Delete", guard(() => deleteModel(profile, alias)), { action: "delete", danger: true })));
+}
+
+function renderModels() {
+  const host = $("model-groups"); host.replaceChildren();
+  if (!state.profiles.length) {
+    host.append(h("div", { class: "empty-state" }, h("p", { text: "No providers yet" }), h("span", { class: "sub", text: "Add a provider, then add or fetch its models." }), button("Add provider", () => openProviderModal(), { primary: true })));
+    return;
+  }
+  let shown = 0;
+  for (const profile of state.profiles) {
+    const models = profile.models.filter((model) => matches(model.displayName, model.desktopModelId, model.upstreamModelId, profile.label));
+    if (query && !models.length) continue;
+    shown += models.length;
+    const enabled = profile.models.filter((model) => model.enabled).length;
+    host.append(h("div", { class: `mm-group${profile.enabled ? "" : " off"}`, dataset: { id: profile.id } },
+      h("div", { class: "mm-group-head" },
+        h("div", {},
+          h("div", { class: "mm-group-title", text: `${profile.label} · ${enabled}/${profile.models.length} enabled${profile.enabled ? "" : " · group disabled"}` }),
+          h("div", { class: "mm-group-url", text: profile.upstreamBaseUrl })),
+        h("div", { class: "btn-row" },
+          button("Discover models", () => openModelModal({ profileId: profile.id, fetch: true }), { action: "discover" }),
+          button(profile.enabled ? "Disable group" : "Enable group", guard(() => toggleGroup(profile)), { action: "toggle-group" }),
+          button("Edit provider", () => openProviderModal(profile), { action: "edit-provider" }))),
+      models.length ? models.map((model) => modelRow(profile, model)) : h("p", { class: "mm-none", text: "No models yet. Choose Discover models, or Add model." })));
+  }
+  if (query && !shown) host.append(h("p", { class: "mm-none", text: `No model matches "${query}".` }));
+}
+
+function providerCard(profile) {
+  const listed = profile.models.filter((model) => model.enabled).length; const noAuth = profile.auth === "none";
+  const keyInput = h("input", { class: "input", type: "password", autocomplete: "new-password", disabled: noAuth, placeholder: noAuth ? "No API key required" : profile.hasKey ? "Configured — leave empty to keep" : "Enter API key", "aria-label": `${profile.label} API key` });
+  const urlInput = h("input", { class: "input mono", type: "url", value: profile.upstreamBaseUrl, "aria-label": `${profile.label} base URL` });
+  const save = guard(async () => {
+    await saveProfileWith(profile, { upstreamBaseUrl: urlInput.value.trim(), secret: keyInput.value });
+    notify(`Saved ${profile.label}.`);
+  });
+  return h("div", { class: `provider-config-card${profile.enabled ? "" : " off"}`, dataset: { id: profile.id } },
+    h("h4", {}, h("span", { class: "pc-emblem", text: profile.label.slice(0, 2).toUpperCase() }), h("span", { class: "pc-name", text: profile.label }), tag(FORMAT_NAMES[profile.apiFormat] || profile.apiFormat, "accent")),
+    h("div", { class: "pc-meta", text: `${listed} of ${plural(profile.models.length, "model")} listed${profile.enabled ? "" : ", provider disabled"}` }),
+    h("label", {}, "API key", h("small", { class: profile.hasKey ? "ok" : "", text: noAuth ? "not required" : profile.hasKey ? "✓ configured" : "○ not set" })),
+    keyInput,
+    h("label", {}, "Base URL"),
+    urlInput,
+    h("div", { class: "btn-row" },
+      button("Save", save, { small: true, primary: true, action: "save" }),
+      button("Edit", () => openProviderModal(profile), { small: true, action: "edit" }),
+      button(profile.enabled ? "Disable" : "Enable", guard(() => toggleGroup(profile)), { small: true, action: "toggle" }),
+      button("Delete", guard(() => deleteProvider(profile)), { small: true, danger: true, action: "delete" })));
+}
+function renderProviders() {
+  const visible = state.profiles.filter((profile) => matches(profile.label, profile.upstreamBaseUrl, FORMAT_NAMES[profile.apiFormat]));
+  $("provider-grid").replaceChildren(...visible.map(providerCard));
+  $("provider-empty").classList.toggle("hidden", state.profiles.length > 0);
+}
+
+function renderRequests() {
+  const visible = state.logs.filter((entry) => matches(entry.model, entry.provider, entry.upstreamModel, entry.error, entry.fallbackFrom, String(entry.status)));
+  $("log-body").replaceChildren(...visible.map((entry) => requestRow(entry, true)));
+  $("log-empty").classList.toggle("hidden", visible.length > 0);
+  $("request-count").textContent = query ? `${visible.length} of ${plural(state.logs.length, "request")}` : plural(state.logs.length, "request");
+  $("requests-badge").textContent = String(state.logs.length);
+}
+
+function renderSettings() {
+  for (const input of document.querySelectorAll("[data-setting]")) input.checked = state.settings[input.dataset.setting] === true;
+  if (!state.launchAtLoginAvailable) { document.querySelector('[data-setting="launchAtLogin"]').disabled = true; $("login-hint").textContent = "Available once Model Bridge is installed with the setup program."; }
+  $("storage-dot").className = `dot ${state.keyStorageAvailable ? "on" : "bad"}`;
+  $("storage-state").textContent = state.keyStorageAvailable ? "Protected" : "Unavailable";
+  $("storage-copy").textContent = state.keyStorageAvailable ? "API keys are encrypted by Windows and never leave this computer." : "API keys cannot be saved until protected storage is available.";
+  $("storage-warning").classList.toggle("hidden", state.keyStorageAvailable);
+}
+
+function renderAll() { renderStatus(); renderDashboard(); renderModels(); renderProviders(); renderRequests(); }
+
+// ---------- provider window ----------
+
+function parseHeaders(text) {
+  const headers = {};
+  for (const line of text.split("\n").map((item) => item.trim()).filter(Boolean)) {
+    const at = line.indexOf(":");
+    if (at < 1) throw new Error(`"${line}" is not a header. Write it as Name: value.`);
+    headers[line.slice(0, at).trim()] = line.slice(at + 1).trim();
+  }
+  return headers;
+}
+function syncKeyField() {
+  const noAuth = $("p-auth").value === "none"; const existing = profileById(editingProviderId);
+  $("p-secret").disabled = noAuth;
+  $("p-key-state").textContent = noAuth ? "not required" : existing?.hasKey ? "✓ configured" : "";
+  $("p-key-state").classList.toggle("ok", Boolean(existing?.hasKey) && !noAuth);
+  $("p-secret").placeholder = noAuth ? "No API key required" : existing?.hasKey ? "Configured — leave empty to keep" : "Enter provider API key";
+  $("p-key-hint").textContent = noAuth ? "This provider does not need an API key." : "Encrypted with Windows protected storage.";
+}
+function applyPreset() {
+  const preset = state.presets.find((item) => item.id === $("p-preset").value); if (!preset) return;
+  $("p-format").value = preset.apiFormat; $("p-auth").value = preset.auth; $("p-url").value = preset.defaultUrl;
+  if (!editingProviderId) $("p-label").value = preset.id === "custom" ? "" : preset.label;
+  syncKeyField();
+}
+function openProviderModal(profile = null) {
+  editingProviderId = profile?.id ?? null;
+  $("provider-modal-title").textContent = profile ? `Edit ${profile.label}` : "Add provider";
+  $("p-preset").value = profile && state.presets.some((preset) => preset.id === profile.providerId) ? profile.providerId : "custom";
+  $("p-label").value = profile?.label ?? ""; $("p-url").value = profile?.upstreamBaseUrl ?? "";
+  $("p-format").value = profile?.apiFormat ?? "openai"; $("p-auth").value = profile?.auth ?? "bearer"; $("p-secret").value = "";
+  $("p-headers").value = Object.entries(profile?.headers || {}).map(([name, value]) => `${name}: ${value}`).join("\n");
+  $("p-timeout").value = profile?.timeoutSec ?? ""; $("p-retries").value = profile?.maxRetries ?? "";
+  $("p-advanced").open = Boolean(profile && (profile.headers || profile.timeoutSec !== undefined || profile.maxRetries !== undefined));
+  syncKeyField(); showModal("provider-modal"); $(profile ? "p-label" : "p-preset").focus();
+}
+async function saveProvider(thenFetch) {
+  if (!$("p-timeout").checkValidity() || !$("p-retries").checkValidity()) $("p-advanced").open = true;
+  if (!$("provider-form").reportValidity()) return;
+  const existing = profileById(editingProviderId);
+  const result = await api.saveProfile({
+    ...(existing ? { id: existing.id } : {}), label: $("p-label").value.trim(), providerPreset: $("p-preset").value, apiFormat: $("p-format").value,
+    auth: $("p-auth").value, upstreamBaseUrl: $("p-url").value.trim(), secret: $("p-secret").value, headers: parseHeaders($("p-headers").value),
+    timeoutSec: $("p-timeout").value, maxRetries: $("p-retries").value, models: existing?.models ?? [], enabled: existing?.enabled ?? true
+  });
+  state.profiles = result.profiles; hideModals(); renderAll();
+  notify(`Saved ${result.profile.label}.`);
+  if (thenFetch) openModelModal({ profileId: result.profile.id, fetch: true });
+}
+
+// ---------- model window ----------
+
+function setModelResult(result) {
+  const output = $("m-result"); output.classList.toggle("hidden", !result);
+  if (result) { output.textContent = result.text; output.classList.toggle("failed", !result.ok); }
+}
+function openModelModal({ profileId, alias, fetch } = {}) {
+  if (!state.profiles.length) { openProviderModal(); notify("Add a provider first, then add its models."); return; }
+  const profile = profileById(profileId) || state.profiles[0];
+  const model = alias ? profile.models.find((item) => item.desktopModelId === alias) : null;
+  editingModel = model ? { profileId: profile.id, alias } : null;
+  // Opened from Discover models: only the provider and its model list, without the single-model fields.
+  const discover = Boolean(fetch) && !model; $("model-form").classList.toggle("discover", discover);
+  $("model-modal-title").textContent = model ? "Edit model" : discover ? "Add models from a provider" : "Add custom model";
+  const select = $("m-provider"); select.replaceChildren(...state.profiles.map((item) => h("option", { value: item.id, text: item.label })));
+  select.value = profile.id; select.disabled = Boolean(model);
+  $("m-upstream").value = model?.upstreamModelId ?? ""; $("m-name").value = model?.displayName ?? ""; $("m-alias").value = model?.desktopModelId ?? "";
+  $("m-behavior").value = model?.behavesAs ?? DEFAULT_BEHAVIOR; $("m-effort").value = model?.maxEffort ?? "";
+  $("m-fallbacks").value = (model?.fallbacks ?? []).join(", "); $("m-1m").checked = model?.supports1m === true; $("m-enabled").checked = model ? model.enabled : true;
+  $("m-fetch").classList.toggle("hidden", Boolean(model)); $("m-picker").classList.add("hidden"); fetched = []; picked.clear(); setModelResult(null);
+  showModal("model-modal");
+  if (fetch) guard(fetchProviderModels)(); else $("m-upstream").focus();
+}
+/** Saves the model in the window. Returns its provider and alias, or null when the form is not valid yet. */
+async function saveModel() {
+  if (!$("model-form").reportValidity()) return null;
+  const profile = profileById($("m-provider").value); const previous = editingModel?.alias;
+  const upstreamModelId = $("m-upstream").value.trim();
+  const model = {
+    upstreamModelId, displayName: $("m-name").value.trim(), desktopModelId: $("m-alias").value.trim() || uniqueAlias(aliasFrom(upstreamModelId), [], previous),
+    behavesAs: $("m-behavior").value.trim() || DEFAULT_BEHAVIOR, maxEffort: $("m-effort").value, supports1m: $("m-1m").checked, enabled: $("m-enabled").checked,
+    fallbacks: $("m-fallbacks").value.split(",").map((alias) => alias.trim()).filter(Boolean)
+  };
+  if (!previous && profile.models.length >= MAX_MODELS) throw new Error(`A provider holds at most ${MAX_MODELS} models.`);
+  await saveProfileWith(profile, { models: previous ? profile.models.map((item) => item.desktopModelId === previous ? model : item) : [...profile.models, model] });
+  if (previous && previous !== model.desktopModelId) testResults.delete(previous);
+  editingModel = { profileId: profile.id, alias: model.desktopModelId };
+  $("m-alias").value = model.desktopModelId; $("m-provider").disabled = true; $("m-fetch").classList.add("hidden"); $("m-picker").classList.add("hidden"); $("model-modal-title").textContent = "Edit model";
+  return { profile, alias: model.desktopModelId, created: !previous, name: model.displayName || model.desktopModelId };
+}
+async function fetchProviderModels() {
+  const profile = profileById($("m-provider").value); if (!profile) return;
+  const trigger = $("m-fetch"); trigger.disabled = true; trigger.textContent = "Fetching…"; setModelResult(null);
+  try {
+    const ids = await api.discoverModels({ apiFormat: profile.apiFormat, auth: profile.auth, upstreamBaseUrl: profile.upstreamBaseUrl, secret: "", profileId: profile.id });
+    const existing = new Set(profile.models.map((model) => model.upstreamModelId));
+    fetched = ids.map((id) => ({ id, added: existing.has(id) })); picked.clear();
+    $("m-pick-search").value = ""; $("m-picker").classList.remove("hidden"); renderPicker();
+    setModelResult(fetched.some((item) => !item.added) ? { ok: true, text: "Select models below, then choose Add selected." } : { ok: true, text: fetched.length ? "Every model the provider lists is already added." : "The provider returned no models." });
+  } catch (error) { $("m-picker").classList.add("hidden"); setModelResult({ ok: false, text: error.message || "The provider's model list could not be fetched." }); }
+  finally { trigger.disabled = false; trigger.textContent = "Fetch provider models"; }
+}
+function visiblePicks() { const filter = $("m-pick-search").value.trim().toLowerCase(); return fetched.filter((item) => !filter || item.id.toLowerCase().includes(filter)); }
+function renderPicker() {
+  const visible = visiblePicks();
+  $("m-pick-list").replaceChildren(...visible.map((item) => h("label", { class: `pick-row${item.added ? " added" : ""}` },
+    h("input", { type: "checkbox", checked: item.added || picked.has(item.id), disabled: item.added, onchange: (event) => { if (event.target.checked) picked.add(item.id); else picked.delete(item.id); renderPickerCount(); } }),
+    h("span", { text: item.id }), item.added ? h("small", { text: "already added" }) : null)));
+  renderPickerCount();
+}
+function renderPickerCount() {
+  $("m-pick-count").textContent = `${visiblePicks().length} of ${plural(fetched.length, "model")} · ${picked.size} selected`;
+  $("m-pick-add").disabled = picked.size === 0;
+}
+async function addPicked() {
+  const profile = profileById($("m-provider").value); const room = MAX_MODELS - profile.models.length; const ids = [...picked].slice(0, room); const aliases = [];
+  const models = ids.map((id) => { const alias = uniqueAlias(aliasFrom(id), aliases); aliases.push(alias); return { desktopModelId: alias, upstreamModelId: id, behavesAs: DEFAULT_BEHAVIOR, enabled: true }; });
+  await saveProfileWith(profile, { models: [...profile.models, ...models] });
+  hideModals(); setTab("models");
+  notify(`${ids.length < picked.size ? `Added ${ids.length} of ${picked.size}: a provider holds at most ${MAX_MODELS} models.` : `Added ${plural(ids.length, "model")} to ${profile.label}.`} Export again for Claude Desktop unless gateway discovery is on; restart Desktop or its Code session to refresh.`);
+}
+
+// ---------- startup and events ----------
+
+function setQuery(value, source) {
+  query = value.trim().toLowerCase();
+  for (const id of ["global-search", "model-search", "request-search"]) if ($(id) !== source) $(id).value = value;
+  renderModels(); renderProviders(); renderRequests();
+}
+async function exportConfig() {
+  const result = await api.exportConfig();
+  if (!result.canceled) notify(`Exported ${plural(result.models, "model")} to ${result.filePath}. Import it in Claude Desktop, then relaunch Desktop and its Code sessions.`);
+}
+async function configureClaudeCode() {
+  const result = await api.configureClaudeCode();
+  notify(`Connected ${plural(result.models, "model")} to Claude Code CLI/IDE. Restart the CLI or IDE session to refresh its model picker. Settings: ${result.settingsPath}`);
+}
+async function refresh() {
+  const [app, presets, logs] = await Promise.all([api.getState(), api.getPresets(), api.listLog()]);
+  Object.assign(state, { profiles: app.profiles, presets, logs, settings: app.settings, isRunning: app.isRunning, gatewayError: app.gatewayError || "", keyStorageAvailable: app.keyStorageAvailable, port: app.port, launchAtLoginAvailable: app.launchAtLoginAvailable === true });
+  $("p-preset").replaceChildren(...presets.map((preset) => h("option", { value: preset.id, text: preset.label })));
+  $("app-version").textContent = `Model Bridge ${app.version}`;
+  renderSettings(); renderAll();
+}
+
+for (const item of document.querySelectorAll(".nav-item")) item.addEventListener("click", () => setTab(item.dataset.tab));
+for (const link of document.querySelectorAll("[data-goto]")) link.addEventListener("click", () => setTab(link.dataset.goto));
+for (const close of document.querySelectorAll("[data-close]")) close.addEventListener("click", hideModals);
+for (const modal of document.querySelectorAll(".modal-backdrop")) modal.addEventListener("mousedown", (event) => { if (event.target === modal) hideModals(); });
+for (const id of ["global-search", "model-search", "request-search"]) $(id).addEventListener("input", (event) => setQuery(event.target.value, event.target));
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") hideModals();
+  else if (event.key === "/" && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || "")) { event.preventDefault(); $("global-search").focus(); }
+});
+$("sidebar-toggle").addEventListener("click", () => $("sidebar").classList.toggle("collapsed"));
+
+$("toggle-gateway").addEventListener("click", async () => {
+  try {
+    if (state.isRunning) { await api.stopGateway(); state.isRunning = false; notify("Gateway stopped. Claude Desktop and Claude Code cannot reach your models until it runs again."); }
+    else {
+      if (!listedModels().length) { notify("Add a provider with at least one listed model first.", true); return; }
+      await api.startGateway(); state.isRunning = true; state.gatewayError = ""; notify(`Gateway running with ${plural(listedModels().length, "model")}.`);
+    }
+  } catch (error) { state.gatewayError = error.message || ""; notify(error.message || "The gateway could not be started.", true); }
+  renderStatus();
+});
+
+$("add-model").addEventListener("click", () => openModelModal());
+$("add-provider").addEventListener("click", () => openProviderModal());
+$("add-provider-chip").addEventListener("click", () => openProviderModal());
+$("export-config").addEventListener("click", guard(exportConfig));
+$("export-config-chip").addEventListener("click", guard(exportConfig));
+$("open-docs").addEventListener("click", () => api.openDocs());
+$("configure-claude-code").addEventListener("click", guard(configureClaudeCode));
+$("open-claude-code-docs").addEventListener("click", () => api.openClaudeCodeDocs());
+$("clear-log").addEventListener("click", guard(async () => { await api.clearLog(); state.logs = []; renderDashboard(); renderRequests(); }));
+
+$("p-preset").addEventListener("change", applyPreset);
+$("p-auth").addEventListener("change", syncKeyField);
+$("provider-form").addEventListener("submit", (event) => { event.preventDefault(); guard(saveProvider)(false); });
+$("p-save-fetch").addEventListener("click", guard(() => saveProvider(true)));
+
+$("m-provider").addEventListener("change", () => {
+  $("m-picker").classList.add("hidden"); fetched = []; picked.clear(); setModelResult(null);
+  if ($("model-form").classList.contains("discover")) guard(fetchProviderModels)();
+});
+$("model-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  if ($("model-form").classList.contains("discover")) return;
+  guard(async () => {
+    const saved = await saveModel(); if (!saved) return;
+    hideModals();
+    notify(saved.created ? `Added ${saved.name}. Export again for Claude Desktop unless gateway discovery is on; restart Desktop or its Code session to refresh.` : `Saved ${saved.name}.`);
+  })();
+});
+$("m-test").addEventListener("click", guard(async () => {
+  const saved = await saveModel(); if (!saved) return;
+  const trigger = $("m-test"); trigger.disabled = true; trigger.textContent = "Testing…"; setModelResult(null);
+  try { const result = await runTest(saved.profile.id, saved.alias); testResults.set(saved.alias, result); setModelResult(result); renderModels(); }
+  finally { trigger.disabled = false; trigger.textContent = "Test connection"; }
+}));
+$("m-fetch").addEventListener("click", guard(fetchProviderModels));
+$("m-pick-search").addEventListener("input", renderPicker);
+$("m-pick-all").addEventListener("click", () => { for (const item of visiblePicks()) if (!item.added) picked.add(item.id); renderPicker(); });
+$("m-pick-none").addEventListener("click", () => { picked.clear(); renderPicker(); });
+$("m-pick-add").addEventListener("click", guard(addPicked));
+
+for (const input of document.querySelectorAll("[data-setting]")) input.addEventListener("change", async () => {
+  try { state.settings = await api.updateSettings({ [input.dataset.setting]: input.checked }); }
+  catch (error) { input.checked = !input.checked; notify(error.message || "The setting could not be saved.", true); }
+});
+
+$("minimize-window").addEventListener("click", () => api.minimize());
+$("maximize-window").addEventListener("click", () => api.toggleMaximize());
+$("close-window").addEventListener("click", () => api.close());
+api.onLog((entry) => { state.logs.unshift(entry); if (state.logs.length > 300) state.logs.length = 300; renderDashboard(); renderRequests(); });
+api.onStatus((status) => { state.isRunning = status.isRunning; state.gatewayError = status.error || ""; renderStatus(); });
+refresh().catch((error) => notify(error.message || "Saved providers could not be loaded.", true));

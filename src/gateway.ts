@@ -1,0 +1,440 @@
+import { createHash, timingSafeEqual, randomUUID } from "node:crypto";
+import { isIP } from "node:net";
+import { createServer, type IncomingHttpHeaders, type IncomingMessage, type ServerResponse } from "node:http";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { APP_VERSION, DEFAULT_MAX_RETRIES, DEFAULT_TIMEOUT_SEC, type ApiFormat, type ModelRoute, type ProviderProfile, type RequestLogEntry, type ResolvedProfile } from "./config";
+import { StreamAdapter, UpstreamStreamError, anthroError, array, asObj, emitCompleteAsStream, estimateInputTokens, isObj, normalizeProviderResponse, str, toProviderRequest, wantsThinking, type Obj } from "./translate";
+
+const MAX_BODY_BYTES = 64 * 1024 * 1024;
+const REQUEST_TIMEOUT_MS = 30 * 60 * 1000;
+const MAX_FALLBACKS = 3;
+const RETRYABLE = new Set([408, 429, 500, 502, 503, 504, 529]);
+const BLOCKED_HEADERS = new Set(["host", "content-length", "content-type", "connection", "transfer-encoding", "accept-encoding"]);
+const CONTEXT_OVERFLOW = /context (?:length|window)|maximum context|too many tokens|prompt is too long|input is too long|exceeds? the (?:model'?s? )?(?:maximum|max)/i;
+const CLAUDE_CODE_MODEL_PREFIX = "model-bridge/claude-code/";
+
+export interface GatewayOptions {
+  port: number;
+  gatewayToken: string;
+  /** Read on every request, so profile edits apply without restarting the gateway. */
+  profiles: () => ResolvedProfile[];
+  onLog?: (entry: RequestLogEntry) => void;
+}
+export interface GatewayHandle { close(): Promise<void>; }
+export interface DiscoveryOptions { apiFormat: ApiFormat; upstreamBaseUrl: string; auth: ProviderProfile["auth"]; secret?: string; }
+export interface Candidate { resolved: ResolvedProfile; route: ModelRoute; }
+export interface ProbeResult { ok: boolean; status: number; durationMs: number; detail: string; }
+interface Outcome { response?: Response; status: number; errorBody: string; retryAfter: string | null; attempts: number; }
+interface Meter { inputTokens: number; outputTokens: number; }
+
+export async function discoverProviderModels(options: DiscoveryOptions): Promise<string[]> {
+  const target = discoveryEndpoint(options);
+  const headers = new Headers({ accept: "application/json" });
+  if (options.auth === "bearer" && options.secret) headers.set("authorization", `Bearer ${options.secret}`);
+  if (options.auth === "x-api-key" && options.secret) headers.set("x-api-key", options.secret);
+  if (options.auth === "google-api-key" && options.secret) headers.set("x-goog-api-key", options.secret);
+  if (options.apiFormat === "anthropic") headers.set("anthropic-version", "2023-06-01");
+  const response = await fetch(target, { headers, redirect: "error", signal: AbortSignal.timeout(20_000) });
+  if (!response.ok) throw new Error(`The provider model list returned HTTP ${response.status}. Check the API URL, credentials, and model-list access.`);
+  const root = asObj(await response.json());
+  const list = Array.isArray(root.data) ? root.data : Array.isArray(root.models) ? root.models : [];
+  const ids = list.map((item) => { const entry = asObj(item); return str(entry.id) || str(entry.name).replace(/^models\//, ""); }).filter(Boolean);
+  if (!ids.length) throw new Error("No model IDs were found. You can still enter model IDs manually.");
+  return [...new Set(ids)].sort((a, b) => a.localeCompare(b));
+}
+
+/** Sends one tiny request through the same translation path the gateway uses. */
+export async function probeRoute(candidate: Candidate): Promise<ProbeResult> {
+  const started = Date.now();
+  const body: Obj = { model: candidate.route.desktopModelId, max_tokens: 64, messages: [{ role: "user", content: "Reply with the single word: ready" }] };
+  const format = candidate.resolved.profile.apiFormat;
+  try {
+    const upstream = await callUpstream(candidate, body, false, undefined, AbortSignal.timeout(45_000), false);
+    const text = await upstream.text();
+    const durationMs = Date.now() - started;
+    if (!upstream.ok) return { ok: false, status: upstream.status, durationMs, detail: safeProviderError(text, candidate.resolved.secret) || `The provider returned HTTP ${upstream.status}.` };
+    let parsed: unknown; try { parsed = JSON.parse(text); } catch { return { ok: false, status: upstream.status, durationMs, detail: "The provider answered with something other than JSON. Check the API URL." }; }
+    const message = format === "anthropic" ? asObj(parsed) : normalizeProviderResponse(format, parsed, candidate.route, 1).message;
+    const reply = array(message.content).map((part) => str(asObj(part).text)).join("").trim();
+    return { ok: true, status: upstream.status, durationMs, detail: reply ? reply.slice(0, 120) : "The model answered without text." };
+  } catch (error) {
+    const timedOut = error instanceof Error && error.name === "TimeoutError";
+    return { ok: false, status: 0, durationMs: Date.now() - started, detail: timedOut ? "The provider did not answer within 45 seconds." : error instanceof Error && /Provider API URL|Remote providers/.test(error.message) ? error.message : "The provider could not be reached." };
+  }
+}
+
+export function startGateway(options: GatewayOptions): Promise<GatewayHandle> {
+  const server = createServer((request, response) => {
+    void handleRequest(request, response, options).catch(() => {
+      if (!response.headersSent) sendJson(response, 500, anthroError("api_error", "The local gateway could not process this request."));
+      else if (!response.destroyed) response.destroy();
+    });
+  });
+  return new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(options.port, "127.0.0.1", () => {
+      server.off("error", reject);
+      server.on("error", () => undefined);
+      resolve({ close: () => new Promise<void>((done, fail) => { server.close((error) => error ? fail(error) : done()); server.closeAllConnections(); }) });
+    });
+  });
+}
+
+export function listCandidates(profiles: ResolvedProfile[]): Candidate[] {
+  const candidates: Candidate[] = [];
+  for (const resolved of profiles) {
+    if (!resolved.profile.enabled) continue;
+    for (const route of resolved.profile.models) if (route.enabled) candidates.push({ resolved, route });
+  }
+  return candidates;
+}
+
+/** Claude Desktop 3P rejects opaque/non-Anthropic-looking IDs, so expose a stable safe route ID and keep the real provider ID behind the gateway. */
+export function desktopGatewayModelId(profileId: string, route: Pick<ModelRoute, "desktopModelId">): string {
+  const suffix = createHash("sha256").update(`${profileId}\0${route.desktopModelId}`).digest("hex").slice(0, 16);
+  return `claude-${suffix}`;
+}
+
+function anthropicFamily(modelId: string): string | undefined {
+  return /^claude-(sonnet|opus|haiku|fable|mythos)-/i.exec(modelId)?.[1]?.toLowerCase();
+}
+
+async function handleRequest(request: IncomingMessage, response: ServerResponse, options: GatewayOptions): Promise<void> {
+  const host = request.headers.host?.toLowerCase();
+  if (!host || !(host === `127.0.0.1:${options.port}` || host === `localhost:${options.port}`)) {
+    sendJson(response, 403, anthroError("authentication_error", "This gateway accepts loopback requests only."));
+    return;
+  }
+  const pathname = (request.url ?? "/").split("?", 1)[0] ?? "/";
+  if (request.method === "GET" && pathname === "/health") { sendJson(response, 200, { status: "ok", models: listCandidates(options.profiles()).length }); return; }
+  if (request.method === "HEAD" && pathname === "/api/hello") { response.writeHead(204).end(); return; }
+  if (request.method === "GET" && pathname === "/v1/models") {
+    if (!authorize(request, options.gatewayToken)) { sendAuthError(response); return; }
+    const claudeCodeClient = request.headers["x-model-bridge-client"] === "claude-code";
+    const data = listCandidates(options.profiles()).map(({ resolved, route }) => ({
+      type: "model", id: claudeCodeClient ? `${CLAUDE_CODE_MODEL_PREFIX}${route.desktopModelId}` : desktopGatewayModelId(resolved.profile.id, route), display_name: route.displayName || route.desktopModelId,
+      description: `${resolved.profile.label} · ${route.upstreamModelId}`, created_at: "2025-01-01T00:00:00Z",
+      ...(route.supports1m ? { supports_1m: true } : {}),
+      ...(anthropicFamily(route.behavesAs) ? { anthropic_family_tier: anthropicFamily(route.behavesAs) } : {})
+    }));
+    sendJson(response, 200, { data, has_more: false, first_id: data[0]?.id ?? null, last_id: data[data.length - 1]?.id ?? null });
+    return;
+  }
+  const isCount = pathname === "/v1/messages/count_tokens";
+  if (request.method !== "POST" || (pathname !== "/v1/messages" && !isCount)) {
+    sendJson(response, 404, anthroError("not_found_error", "Route not found."));
+    return;
+  }
+  if (!authorize(request, options.gatewayToken)) { sendAuthError(response); return; }
+
+  const clientAbort = new AbortController();
+  request.once("aborted", () => clientAbort.abort());
+  response.once("close", () => { if (!response.writableEnded) clientAbort.abort(); });
+  let rawBody: Buffer;
+  try { rawBody = await readBody(request, MAX_BODY_BYTES); }
+  catch (error) {
+    const tooLarge = error instanceof BodyTooLargeError;
+    sendJson(response, tooLarge ? 413 : 400, anthroError(tooLarge ? "request_too_large" : "invalid_request_error", tooLarge ? "Request body exceeds the 64 MiB limit." : "Request body could not be read."));
+    return;
+  }
+  let body: Obj;
+  try {
+    const value: unknown = JSON.parse(rawBody.toString("utf8"));
+    if (!isObj(value) || typeof value.model !== "string") throw new Error("invalid body");
+    body = value;
+  } catch {
+    sendJson(response, 400, anthroError("invalid_request_error", "Request JSON must include a model string."));
+    return;
+  }
+  const all = listCandidates(options.profiles());
+  const requested = (body.model as string).replace(/\[1m\]$/i, "");
+  const routeAlias = requested.startsWith(CLAUDE_CODE_MODEL_PREFIX) ? requested.slice(CLAUDE_CODE_MODEL_PREFIX.length) : requested;
+  const primary = all.find((candidate) => desktopGatewayModelId(candidate.resolved.profile.id, candidate.route) === routeAlias)
+    ?? all.find((candidate) => candidate.route.desktopModelId === routeAlias);
+  if (!primary) { sendJson(response, 404, anthroError("not_found_error", `Model "${requested}" is not an enabled route in Model Bridge.`)); return; }
+
+  if (isCount) {
+    const exact = primary.resolved.profile.apiFormat === "anthropic" ? await countUpstream(primary, body, request.headers, clientAbort.signal) : undefined;
+    sendJson(response, 200, { input_tokens: exact ?? estimateInputTokens(body) });
+    return;
+  }
+
+  const started = Date.now();
+  const streaming = body.stream === true;
+  const chain = [primary];
+  for (const alias of primary.route.fallbacks ?? []) {
+    const next = all.find((candidate) => candidate.route.desktopModelId === alias);
+    if (next && !chain.includes(next) && chain.length <= MAX_FALLBACKS) chain.push(next);
+  }
+  let used = primary; let attempts = 0;
+  let outcome: Outcome = { status: 502, errorBody: "", retryAfter: null, attempts: 0 };
+  for (const candidate of chain) {
+    used = candidate;
+    outcome = await tryCandidate(candidate, body, streaming, request.headers, clientAbort.signal);
+    attempts += outcome.attempts;
+    if (outcome.response || clientAbort.signal.aborted) break;
+  }
+  const log = (status: number, meter?: Meter, error?: string) => options.onLog?.({
+    id: randomUUID(), time: new Date().toISOString(), model: used.route.desktopModelId, provider: used.resolved.profile.label,
+    upstreamModel: used.route.upstreamModelId, format: used.resolved.profile.apiFormat, stream: streaming, status, durationMs: Date.now() - started,
+    inputTokens: meter?.inputTokens ?? 0, outputTokens: meter?.outputTokens ?? 0, attempts,
+    ...(used !== primary ? { fallbackFrom: primary.route.desktopModelId } : {}), ...(error ? { error } : {})
+  });
+  if (clientAbort.signal.aborted) { log(499, undefined, "The client closed the request."); return; }
+  if (!outcome.response) {
+    const failure = failurePayload(outcome, used);
+    if (outcome.retryAfter && /^\d+$/.test(outcome.retryAfter)) response.setHeader("retry-after", outcome.retryAfter);
+    sendJson(response, failure.status, failure.payload);
+    log(failure.status, undefined, failure.message);
+    return;
+  }
+  try { log(outcome.status, await deliver(used, outcome.response, body, streaming, response)); }
+  catch (error) {
+    if (clientAbort.signal.aborted) { log(499, undefined, "The client closed the request."); return; }
+    const message = error instanceof UpstreamStreamError ? error.message : "The provider stream ended unexpectedly.";
+    if (!response.headersSent) sendJson(response, 502, anthroError("api_error", `${used.resolved.profile.label}: ${message}`));
+    else if (!response.destroyed && !response.writableEnded) response.destroy();
+    log(502, undefined, message);
+  }
+}
+
+async function tryCandidate(candidate: Candidate, body: Obj, streaming: boolean, incoming: IncomingHttpHeaders, client: AbortSignal): Promise<Outcome> {
+  const { profile } = candidate.resolved;
+  const retries = clamp(profile.maxRetries ?? DEFAULT_MAX_RETRIES, 0, 5);
+  const headerTimeoutMs = clamp(profile.timeoutSec ?? DEFAULT_TIMEOUT_SEC, 5, 1800) * 1000;
+  let includeUsage = true;
+  let last: Outcome = { status: 502, errorBody: "", retryAfter: null, attempts: 0 };
+  for (let attempt = 0; attempt <= retries && !client.aborted; attempt++) {
+    const headerTimer = new AbortController();
+    const timer = setTimeout(() => headerTimer.abort(), headerTimeoutMs);
+    try {
+      const signal = AbortSignal.any([client, headerTimer.signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]);
+      const upstream = await callUpstream(candidate, body, streaming, incoming, signal, includeUsage);
+      clearTimeout(timer);
+      if (upstream.ok) return { response: upstream, status: upstream.status, errorBody: "", retryAfter: null, attempts: attempt + 1 };
+      const errorBody = await upstream.text().catch(() => "");
+      last = { status: upstream.status, errorBody, retryAfter: upstream.headers.get("retry-after"), attempts: attempt + 1 };
+      // Some OpenAI-compatible servers reject stream_options; ask again without it instead of failing the turn.
+      if (upstream.status === 400 && includeUsage && /stream_options|include_usage/i.test(errorBody)) { includeUsage = false; attempt--; continue; }
+      if (!RETRYABLE.has(upstream.status)) return last;
+    } catch (error) {
+      clearTimeout(timer);
+      if (client.aborted) break;
+      if (error instanceof Error && /Provider API URL|Remote providers/.test(error.message)) return { status: 400, errorBody: JSON.stringify({ error: { message: error.message } }), retryAfter: null, attempts: attempt + 1 };
+      const timedOut = headerTimer.signal.aborted || (error instanceof Error && error.name === "TimeoutError");
+      last = { status: timedOut ? 504 : 502, errorBody: "", retryAfter: null, attempts: attempt + 1 };
+    }
+    if (attempt < retries) await sleep(retryDelay(attempt, last.retryAfter), client);
+  }
+  return last;
+}
+
+function callUpstream(candidate: Candidate, body: Obj, streaming: boolean, incoming: IncomingHttpHeaders | undefined, signal: AbortSignal, includeUsage: boolean): Promise<Response> {
+  const { profile, secret } = candidate.resolved;
+  const headers = makeUpstreamHeaders(profile, secret);
+  let payload: Obj;
+  if (profile.apiFormat === "anthropic") {
+    payload = { ...body, model: candidate.route.upstreamModelId };
+    copyAnthropicHeaders(incoming, headers);
+  } else payload = toProviderRequest(profile.apiFormat, body, candidate.route, streaming, includeUsage);
+  return fetch(buildEndpoint(profile, candidate.route, streaming), { method: "POST", headers, body: JSON.stringify(payload), redirect: "error", signal });
+}
+
+async function countUpstream(candidate: Candidate, body: Obj, incoming: IncomingHttpHeaders, client: AbortSignal): Promise<number | undefined> {
+  const { profile, secret } = candidate.resolved;
+  try {
+    const target = buildEndpoint(profile, candidate.route, false);
+    target.pathname = target.pathname.replace(/\/messages$/i, "/messages/count_tokens");
+    const headers = makeUpstreamHeaders(profile, secret); copyAnthropicHeaders(incoming, headers);
+    const upstream = await fetch(target, { method: "POST", headers, body: JSON.stringify({ ...body, model: candidate.route.upstreamModelId }), redirect: "error", signal: AbortSignal.any([client, AbortSignal.timeout(30_000)]) });
+    if (!upstream.ok) return undefined;
+    const tokens = asObj(await upstream.json()).input_tokens;
+    return typeof tokens === "number" ? tokens : undefined;
+  } catch { return undefined; }
+}
+
+async function deliver(candidate: Candidate, upstream: Response, body: Obj, streaming: boolean, response: ServerResponse): Promise<Meter> {
+  const format = candidate.resolved.profile.apiFormat; const route = candidate.route;
+  if (format === "anthropic") {
+    const meter: Meter = { inputTokens: 0, outputTokens: 0 };
+    response.statusCode = upstream.status; copyResponseHeaders(upstream.headers, response);
+    if (!upstream.body) { response.end(); return meter; }
+    const source = Readable.from(upstream.body as unknown as AsyncIterable<Uint8Array>);
+    source.on("data", (chunk: Uint8Array) => scanUsage(Buffer.from(chunk).toString("latin1"), meter));
+    await pipeline(source, response);
+    return meter;
+  }
+  const estimatedInput = estimateInputTokens(body);
+  if (!streaming) {
+    const { message, usage } = normalizeProviderResponse(format, await upstream.json(), route, estimatedInput);
+    sendJson(response, 200, message);
+    return usage;
+  }
+  response.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache, no-transform", connection: "keep-alive" });
+  const emit = (event: string, data: unknown) => { if (!response.destroyed) response.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); };
+  if (!upstream.body || !upstream.headers.get("content-type")?.includes("text/event-stream")) {
+    const { message, usage } = normalizeProviderResponse(format, await upstream.json(), route, estimatedInput);
+    emitCompleteAsStream(message, emit); response.end();
+    return usage;
+  }
+  const adapter = new StreamAdapter(format, route, emit, { thinking: wantsThinking(body), estimatedInput });
+  adapter.start();
+  try { await pumpSse(upstream.body, (event, data) => adapter.feed(event, data), response); }
+  catch (error) {
+    emit("error", anthroError("api_error", error instanceof UpstreamStreamError ? error.message : "The provider stream ended unexpectedly."));
+    response.end();
+    throw error;
+  }
+  const usage = adapter.finish(); response.end();
+  return usage;
+}
+
+async function pumpSse(body: ReadableStream<Uint8Array>, onEvent: (event: string, data: string) => void, response: ServerResponse): Promise<void> {
+  const reader = body.getReader(); const decoder = new TextDecoder(); let buffer = "";
+  const flush = (frame: string) => {
+    const lines = frame.split("\n");
+    const event = lines.find((line) => line.startsWith("event:"))?.slice(6).trim() ?? "";
+    const data = lines.filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trimStart()).join("\n");
+    if (data) onEvent(event, data);
+  };
+  try {
+    while (true) {
+      const { done, value } = await reader.read(); if (done) break;
+      buffer = (buffer + decoder.decode(value, { stream: true })).replace(/\r\n/g, "\n");
+      let boundary: number;
+      while ((boundary = buffer.indexOf("\n\n")) >= 0) { const frame = buffer.slice(0, boundary); buffer = buffer.slice(boundary + 2); flush(frame); }
+      if (response.destroyed) { await reader.cancel(); return; }
+    }
+    buffer += decoder.decode();
+    if (buffer.trim()) flush(buffer);
+  } finally { reader.releaseLock(); }
+}
+
+function scanUsage(text: string, meter: Meter): void {
+  if (!meter.inputTokens) { const input = /"input_tokens"\s*:\s*(\d+)/.exec(text); if (input?.[1]) meter.inputTokens = Number(input[1]); }
+  const outputs = text.match(/"output_tokens"\s*:\s*\d+/g);
+  const last = outputs?.[outputs.length - 1];
+  if (last) meter.outputTokens = Number(last.replace(/\D+/g, ""));
+}
+
+function failurePayload(outcome: Outcome, candidate: Candidate): { status: number; payload: unknown; message: string } {
+  const { profile, secret } = candidate.resolved;
+  if (profile.apiFormat === "anthropic" && outcome.errorBody) {
+    try { const parsed: unknown = JSON.parse(outcome.errorBody); if (isObj(parsed) && parsed.type === "error") return { status: outcome.status, payload: parsed, message: str(asObj(parsed.error).message) || `HTTP ${outcome.status}` }; } catch { /* fall through to a synthesised error */ }
+  }
+  const detail = safeProviderError(outcome.errorBody, secret);
+  if (detail && CONTEXT_OVERFLOW.test(detail)) { const message = `prompt is too long: ${detail}`; return { status: 400, payload: anthroError("invalid_request_error", message), message }; }
+  const status = outcome.status;
+  const generic = status === 504 ? "The provider did not answer in time." : status === 502 && !outcome.errorBody ? "The provider could not be reached." : `The provider returned HTTP ${status}. Check the model ID, credentials, and provider limits.`;
+  const message = `${profile.label}: ${detail || generic}`;
+  const type = status === 429 ? "rate_limit_error" : status === 401 || status === 403 ? "authentication_error" : status === 404 ? "not_found_error" : status === 400 || status === 422 ? "invalid_request_error" : status === 402 ? "billing_error" : status === 529 ? "overloaded_error" : "api_error";
+  return { status, payload: anthroError(type, message), message };
+}
+
+function safeProviderError(raw: string, secret?: string): string | undefined {
+  let message = "";
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    // Gemini wraps streaming errors in a one-element array.
+    const first = asObj(Array.isArray(parsed) ? parsed[0] : parsed);
+    const error = first.error;
+    message = typeof error === "string" ? error : str(asObj(error).message) || str(first.message) || str(first.detail);
+  } catch { message = /^\s*</.test(raw) ? "" : raw.trim(); }
+  if (secret) message = message.split(secret).join("[redacted]");
+  return message ? message.slice(0, 500) : undefined;
+}
+
+function makeUpstreamHeaders(profile: ProviderProfile, secret?: string): Headers {
+  const headers = new Headers({ "content-type": "application/json", accept: "application/json, text/event-stream", "user-agent": `Model-Bridge/${APP_VERSION} (Claude Desktop gateway)` });
+  if (profile.auth === "bearer" && secret) headers.set("authorization", `Bearer ${secret}`);
+  if (profile.auth === "x-api-key" && secret) headers.set("x-api-key", secret);
+  if (profile.auth === "google-api-key" && secret) headers.set("x-goog-api-key", secret);
+  for (const [name, value] of Object.entries(profile.headers ?? {})) if (!BLOCKED_HEADERS.has(name.toLowerCase())) headers.set(name, value);
+  return headers;
+}
+
+function copyAnthropicHeaders(incoming: IncomingHttpHeaders | undefined, headers: Headers): void {
+  const version = incoming?.["anthropic-version"];
+  headers.set("anthropic-version", typeof version === "string" ? version : "2023-06-01");
+  for (const [name, value] of Object.entries(incoming ?? {})) if (name.startsWith("anthropic-") && name !== "anthropic-version" && typeof value === "string") headers.set(name, value);
+}
+
+function buildEndpoint(profile: ProviderProfile, route: ModelRoute, streaming: boolean): URL {
+  const base = validateBaseUrl(profile.upstreamBaseUrl);
+  const path = base.pathname.replace(/\/+$/, "");
+  const url = new URL(base);
+  url.pathname = path || "/";
+  const suffix = profile.apiFormat === "anthropic" ? "messages" : profile.apiFormat === "openai" ? "chat/completions" : profile.apiFormat === "responses" ? "responses" : "";
+  if (suffix) {
+    if (path.toLowerCase().endsWith(`/${suffix}`)) return url;
+    url.pathname = /\/v\d+$/i.test(path) ? `${path}/${suffix}` : `${path}/v1/${suffix}`;
+    return url;
+  }
+  const action = streaming ? "streamGenerateContent" : "generateContent";
+  const model = route.upstreamModelId.replace(/^\/+/, "");
+  const modelPath = model.startsWith("models/") || model.startsWith("tunedModels/") ? model : `models/${model}`;
+  const root = path.replace(/\/(?:models|tunedModels)(?:\/.*)?$/i, "");
+  url.pathname = `${/\/v\d+(?:beta\d*)?$/i.test(root) ? root : `${root}/v1beta`}/${modelPath}:${action}`;
+  if (streaming) url.searchParams.set("alt", "sse");
+  return url;
+}
+
+function discoveryEndpoint(options: DiscoveryOptions): URL {
+  const url = validateBaseUrl(options.upstreamBaseUrl); const path = url.pathname.replace(/\/+$/, "");
+  if (options.apiFormat === "google") {
+    const root = path.replace(/\/(?:models|tunedModels)(?:\/.*)?$/i, "");
+    url.pathname = `${/\/v\d+(?:beta\d*)?$/i.test(root) ? root : `${root}/v1beta`}/models`;
+    url.searchParams.set("pageSize", "1000");
+    return url;
+  }
+  if (/\/models$/i.test(path)) return url;
+  const trimmed = path.replace(/\/(?:chat\/completions|responses|messages)$/i, "");
+  url.pathname = /\/v\d+(?:beta\d*)?$/i.test(trimmed) || trimmed !== path ? `${trimmed}/models` : `${path}/v1/models`;
+  return url;
+}
+
+function retryDelay(attempt: number, retryAfter: string | null): number {
+  const seconds = retryAfter ? Number(retryAfter) : NaN;
+  if (Number.isFinite(seconds) && seconds >= 0) return Math.min(seconds * 1000, 10_000);
+  return Math.min(500 * 2 ** attempt, 8_000);
+}
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) { resolve(); return; }
+    const timer = setTimeout(resolve, ms);
+    signal.addEventListener("abort", () => { clearTimeout(timer); resolve(); }, { once: true });
+  });
+}
+function clamp(value: number, min: number, max: number): number { return Math.min(max, Math.max(min, Number.isFinite(value) ? value : min)); }
+
+function authorize(request: IncomingMessage, token: string): boolean {
+  const authorization = request.headers.authorization;
+  const key = request.headers["x-api-key"];
+  const supplied = typeof authorization === "string" && authorization.startsWith("Bearer ") ? authorization.slice(7) : typeof key === "string" ? key : "";
+  const provided = Buffer.from(supplied); const expected = Buffer.from(token);
+  return provided.length === expected.length && timingSafeEqual(provided, expected);
+}
+function sendAuthError(response: ServerResponse): void { response.setHeader("www-authenticate", "Bearer"); sendJson(response, 401, anthroError("authentication_error", "A valid local gateway key is required.")); }
+async function readBody(request: IncomingMessage, limit: number): Promise<Buffer> {
+  const chunks: Buffer[] = []; let size = 0;
+  for await (const chunk of request) { const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk); size += buffer.length; if (size > limit) throw new BodyTooLargeError(); chunks.push(buffer); }
+  return Buffer.concat(chunks, size);
+}
+class BodyTooLargeError extends Error {}
+function copyResponseHeaders(source: Headers, target: ServerResponse): void {
+  for (const name of ["content-type", "cache-control", "retry-after", "x-should-retry", "request-id", "anthropic-request-id"]) { const value = source.get(name); if (value !== null) target.setHeader(name, value); }
+  for (const [name, value] of source.entries()) if (name.startsWith("anthropic-ratelimit-")) target.setHeader(name, value);
+}
+function sendJson(response: ServerResponse, status: number, payload: unknown): void {
+  if (response.destroyed || response.writableEnded) return;
+  const data = JSON.stringify(payload); response.writeHead(status, { "content-type": "application/json; charset=utf-8", "content-length": Buffer.byteLength(data), "cache-control": "no-store" }); response.end(data);
+}
+export function validateBaseUrl(value: string): URL {
+  let url: URL; try { url = new URL(value); } catch { throw new Error("Provider API URL must be an absolute URL."); }
+  if (url.username || url.password || url.search || url.hash) throw new Error("Provider API URL cannot contain credentials, query parameters, or a fragment.");
+  const host = url.hostname.toLowerCase().replace(/^\[/, "").replace(/\]$/, ""); const version = isIP(host);
+  const loopback = host === "localhost" || host.endsWith(".localhost") || (version === 4 && host.startsWith("127.")) || host === "::1";
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && loopback)) throw new Error("Remote providers must use HTTPS. Plain HTTP is allowed only for loopback providers.");
+  return url;
+}

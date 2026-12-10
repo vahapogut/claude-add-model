@@ -1,0 +1,234 @@
+# Claude Desktop Model Bridge
+
+<p align="center">
+  <strong>Your providers. Your models. In Claude Desktop and Claude Code.</strong><br>
+  A local Windows gateway that connects Claude's model pickers to hosted and local providers.
+</p>
+
+<p align="center">
+  <a href="#installation"><img src="https://img.shields.io/badge/Node.js-22%2B-339933?logo=nodedotjs&logoColor=white" alt="Node.js 22 or newer"></a>
+  <img src="https://img.shields.io/badge/Platform-Windows-0078D4?logo=windows&logoColor=white" alt="Windows">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-2563eb" alt="Apache License 2.0"></a>
+</p>
+
+<p align="center"><strong>English</strong> · <a href="README_tr.md">Türkçe</a></p>
+
+<p align="center">
+  <a href="#installation"><strong>Quick start</strong></a> ·
+  <a href="#quick-links">Quick links</a> ·
+  <a href="#screenshots">Screenshots</a> ·
+  <a href="#references">References</a> ·
+  <a href="https://github.com/vahapogut/claude-add-model/issues">Report an issue</a>
+</p>
+
+---
+
+Use your own providers and models from **Claude Desktop's and Claude Code's model pickers**. Model Bridge runs a gateway on your computer, translates Claude's requests to the API your provider speaks, and configures each client through its supported settings.
+
+It uses Claude Desktop's official third-party inference setting and Claude Code's documented Anthropic-compatible gateway API and model discovery. Neither client is patched, repackaged, or modified.
+
+It is the sister project of [antigravity-add-model](https://github.com/vahapogut/antigravity-add-model), which does the same job for Google Antigravity.
+
+## Quick links
+
+| Get started | Configure and connect | Help and project |
+| --- | --- | --- |
+| [Installation](#installation) | [Add a provider](#1-add-a-provider) | [Translation limits](#translation-limits) |
+| [Screenshots](#screenshots) | [Connect Claude Desktop](#2-connect-claude-desktop) | [Security](#security) |
+| [What you can do](#what-you-can-do) | [Connect Claude Code](#3-connect-claude-code) | [References](#references) |
+| [Provider presets](#provider-presets) | [Desktop Code picker](#code-tab-in-claude-desktop) | [Report an issue](https://github.com/vahapogut/claude-add-model/issues) |
+
+![Model manager with each provider's models and a passed connection test](assets/models.png)
+
+## What you can do
+
+| | |
+|---|---|
+| **One gateway, every provider** | A single gateway serves all enabled providers. Models from Ollama, OpenRouter, Gemini, and the rest can appear in both Claude Desktop and Claude Code. |
+| **Model management** | Add models by hand, or fetch the provider's list and tick the ones you want. Search, edit, duplicate, switch a model or a whole provider on and off, and set the name shown in the picker. |
+| **Connection test** | **Test** sends one short request to the model and shows the answer or the provider's error. |
+| **Per-model limits** | The Claude model it behaves like, the highest effort level, and whether a 1M-context variant is offered. |
+| **Retries and fallbacks** | Network errors, rate limits, and server errors are retried. If a model keeps failing before it starts answering, up to three fallback models are tried in order, across providers. |
+| **Request settings** | Extra request headers, response timeout, and retry count for each provider. |
+| **Dashboard and requests** | Totals for requests, tokens, median duration, and errors, plus the latest 300 requests with result, duration, token counts, retries, and fallbacks. Kept in memory only. |
+| **Runs in the background** | The gateway can start with the app, keep running in the tray, and open when you sign in to Windows. |
+| **36 presets** | Hosted and local providers with the URL, format, and authentication filled in. All three stay editable. |
+| **Four API formats** | Anthropic Messages, OpenAI Chat Completions, OpenAI Responses, and Google Gemini `generateContent`. |
+
+## Screenshots
+
+The app screenshots show demo data and are produced by `npm run e2e`, which drives the real app against simulated providers. The Claude Desktop Code picker below is a live screenshot.
+
+| Dashboard | Provider connections |
+|---|---|
+| ![Request and token totals, gateway state, and the models listed in Claude Desktop](assets/dashboard.png) | ![Provider cards with API key state and base URL](assets/providers.png) |
+
+| Add models from a provider | Edit a model |
+|---|---|
+| ![A provider's model list with two models selected](assets/discover-models.png) | ![Model window with alias, behavior, effort level, and fallback models](assets/model-editor.png) |
+
+| Requests | Claude Desktop setup |
+|---|---|
+| ![Requests with results, durations, and token counts](assets/requests.png) | ![Three setup steps and export options](assets/claude-desktop.png) |
+
+**Claude Desktop Code model picker**
+
+![Claude Desktop Code tab with the DeepSeek V4.1 Flash gateway model selected](assets/claude-desktop-code-model-picker.png)
+
+## How it works
+
+```
+Claude Desktop: Chat + Code tab ──Anthropic Messages──▶ Model Bridge gateway ──▶ your provider
+ (model pickers)                         127.0.0.1:4317           OpenAI / Gemini / Anthropic format
+Claude Code CLI / IDE ──Anthropic Messages───────────▶         ▲
+ (More models)
+```
+
+1. You add providers and models in Model Bridge. Each model gets an internal route alias, such as `qwen3-coder`.
+2. Model Bridge exports a configuration file that tells Claude Desktop to use a gateway on this computer. Because Desktop validates gateway IDs, it publishes a stable opaque `claude-…` compatibility ID and maps it to your internal route.
+3. Claude Desktop imports the file and shows those models in its picker. Each request goes to the gateway, which sends it to the right provider in the right format and streams the answer back.
+
+The Code tab in Claude Desktop uses the same third-party provider configuration as Desktop Chat: import the exported file, and its `inferenceModels` list supplies the available picker entries. Desktop rejects model IDs that do not look Anthropic-related, so Model Bridge exports stable opaque `claude-…` compatibility IDs and maps them to your real provider routes. For the separate Claude Code CLI and IDE, the app writes supported gateway settings to your user `settings.json`; the CLI/IDE uses a separate Claude Code-compatible ID and maps requests back to your configured routes.
+
+## Install
+
+There is no published installer yet. Run it from source with Git and Node.js 22 or newer:
+
+```powershell
+git clone https://github.com/vahapogut/claude-add-model.git
+```
+
+```powershell
+cd claude-add-model
+```
+
+```powershell
+npm install
+```
+
+```powershell
+npm run dev
+```
+
+`npm run package:win` builds an installer into `release/`, and `npm run package:portable` builds a portable executable. Neither build has been verified yet.
+
+## Set up
+
+### 1. Add a provider
+
+1. Open **Providers** and select **Add provider**. Pick a preset, or keep **Custom endpoint**.
+2. Check the API format and URL, then paste the provider's API key.
+3. Select **Save and fetch models**. Tick the models you want, then select **Add selected**. To add a model by hand, select **Add model** on the **Models** page.
+4. On the **Models** page, select **Test** on a model to confirm that the provider answers.
+5. Select **Start gateway**.
+
+Aliases must be unique across all providers, because Claude Desktop identifies a model by its alias.
+
+### 2. Connect Claude Desktop
+
+1. In Model Bridge, open **Claude Desktop** and select **Export configuration file**.
+2. In Claude Desktop, open **Help**, then **Troubleshooting**, then **Enable Developer Mode**.
+3. Open **Developer**, then **Configure Third-Party Inference…**. Choose **Import configuration…**, pick the exported file, then **Apply Changes** and **Relaunch now**.
+
+Repeat these steps only after you add, remove, or rename a model. Changes to keys, URLs, retries, and fallbacks apply at once, without a new export or a gateway restart.
+
+The exported file looks like this:
+
+```json
+{
+  "inferenceProvider": "gateway",
+  "inferenceCredentialKind": "static",
+  "inferenceGatewayBaseUrl": "http://127.0.0.1:4317",
+  "inferenceGatewayApiKey": "<generated on your computer>",
+  "inferenceGatewayAuthScheme": "bearer",
+  "modelDiscoveryEnabled": false,
+  "toolSearchEnabled": false,
+  "inferenceGatewayAutoModeServerChecks": false,
+  "inferenceModels": [
+    { "name": "claude-7d12f58b6e24a193", "labelOverride": "Qwen3 Coder 30B (local)", "behavesAs": "claude-sonnet-5" },
+    { "name": "claude-a9c4136f0b1e7d32", "labelOverride": "Gemini 3 Pro", "behavesAs": "claude-opus-5-5", "supports1m": true }
+  ]
+}
+```
+
+### 3. Connect Claude Code
+
+#### Code tab in Claude Desktop
+
+The Claude Desktop setup above also configures Code sessions started in Desktop. Desktop passes its third-party inference provider settings to those sessions. Open the Code tab's model picker and choose **More models**. If **Let Claude Desktop read the model list from the gateway** is off, export and import again after model changes. If it is on, restart Desktop to refresh the list.
+
+#### Claude Code CLI and IDE
+
+1. Start the gateway, then open **Claude Code** in Model Bridge and select **Configure CLI and IDE**. The app merges the gateway URL, local access token, and model discovery settings into your Claude Code user settings file (`%USERPROFILE%\.claude\settings.json`, or the directory in `CLAUDE_CONFIG_DIR`).
+2. Restart the CLI or IDE session, open `/model`, and choose **More models**. Enabled gateway routes appear there; restart after adding, removing, or renaming a model to refresh the list.
+
+This is Claude Code's documented gateway integration, not reverse engineering. It applies to CLI and IDE sessions, not Claude Desktop's Code tab. The gateway token is stored as plain text in Claude Code's `settings.json` and should be kept private. An existing managed model allowlist or a `modelPicker` setting that replaces built-in options can affect which models appear.
+
+## Before you rely on it
+
+- **Your Claude subscription models are not listed alongside.** In third-party mode, Claude Desktop runs on the gateway's models only. To go back, choose the Claude.ai sign-in on Claude Desktop's login screen.
+- **Claude Desktop import was verified on a real Windows installation.** The exported configuration was imported successfully, and DeepSeek V4.1 Flash appeared in the Code tab's model picker.
+- **The Claude Code CLI/IDE connection has not been confirmed against an installed Claude Code build yet.** It uses the documented gateway and discovery protocol; the remaining check is a real client session with the configured provider.
+- **The gateway must be running** for Claude Desktop to answer. Turn on **Start the gateway when Model Bridge opens** and **Keep running in the tray** if you use it daily.
+- **A model is only as capable as its provider.** Listing a model does not give it tool use, image input, reasoning, or a long context window.
+
+## Translation limits
+
+- Anthropic-only features have no equivalent in other formats: prompt-cache markers, server-side tools such as web search, and some media blocks are dropped. Use the Anthropic Messages format when they must pass through unchanged.
+- Loading tool definitions on demand works only with Anthropic's endpoints, so the export turns it off and every tool definition is sent up front.
+- Reasoning output from OpenAI-format and Gemini providers is shown as thinking only when Claude Desktop asks for thinking.
+- Token counts before a request are exact for the Anthropic format and estimated for the others. Counts after a request come from the provider when it reports them.
+- Gemini thought signatures are kept in memory. A tool call that started before a gateway restart loses its signature.
+- A fallback model takes over only before the first model starts answering. A stream that breaks midway is not restarted.
+
+## Provider presets
+
+OpenAI, Anthropic, Google Gemini, OpenRouter, Cloudflare Workers AI, Together AI, Hugging Face Inference Providers, SambaNova, SiliconFlow, Novita AI, Alibaba Cloud Model Studio, DeepSeek, Moonshot / Kimi, Fireworks AI, Groq, Mistral, Codestral, Cerebras, NVIDIA NIM, MiniMax, OpenCode, OpenCode Zen, OpenCode Go, Z.AI, xAI, Ollama, LM Studio, llama.cpp, vLLM, LocalAI, TabbyAPI, Text Generation WebUI, LiteLLM, Aphrodite, any Anthropic-compatible endpoint, and any custom endpoint.
+
+A preset is a starting point, not an allowlist. Any server that speaks one of the four formats works.
+
+## Security
+
+- The gateway listens on `127.0.0.1:4317` only and rejects requests without the key generated on your computer.
+- Provider API keys and the gateway key are encrypted with Windows protected storage through Electron `safeStorage`. The window never receives a saved key.
+- Remote providers must use HTTPS. Plain HTTP is accepted only for servers on your computer, such as Ollama.
+- Extra request headers are saved unencrypted, so keep keys in the API key field.
+- The exported file contains the gateway key. Keep it private.
+- The Claude Code CLI/IDE user settings file contains the gateway key in plain text while connected. Keep it private.
+- The window loads no remote content and has no network access of its own.
+
+## Development
+
+| Command | What it does |
+|---|---|
+| `npm run dev` | Builds and opens the app. |
+| `npm run smoke` | Runs 17 gateway checks against simulated providers: routing, translation, streaming, retries, fallbacks, and errors. |
+| `npm run e2e` | Opens the real app with a throwaway data folder, runs 19 checks through the window, and regenerates the screenshots in `assets/`. Your saved providers and keys are not read. |
+| `npm run icon` | Regenerates `build/icon.png`. |
+
+```
+src/config.ts      shared types and defaults
+src/providers.ts   provider presets
+src/translate.ts   Anthropic Messages to and from the other formats
+src/gateway.ts     the local gateway: routing, retries, fallbacks, activity
+src/main/          Electron main process: storage, tray, export
+src/renderer/      the window
+```
+
+## References
+
+- [Claude Desktop gateway setup](https://claude.com/docs/third-party/claude-desktop/gateway)
+- [Claude Desktop configuration reference](https://claude.com/docs/third-party/claude-desktop/configuration)
+- [Claude Desktop provider settings for Code sessions](https://support.claude.com/en/articles/18466061-move-claude-code-cli-users)
+- [Claude Desktop model picker configuration](https://support.claude.com/en/articles/18466097-plan-for-restricted-models-and-access-programs)
+- [Claude Code gateway compatibility guide](https://code.claude.com/docs/en/llm-gateway-protocol)
+- [Claude Code model configuration](https://code.claude.com/docs/en/model-config)
+- [OpenAI Chat Completions API](https://platform.openai.com/docs/api-reference/chat/create)
+- [OpenAI Responses API](https://platform.openai.com/docs/api-reference/responses/create)
+- [Gemini content generation API](https://ai.google.dev/api/generate-content)
+
+## License
+
+Apache-2.0. See [LICENSE](LICENSE).
+
+This is an independent project. It is not affiliated with or endorsed by Anthropic. Claude is a trademark of Anthropic.

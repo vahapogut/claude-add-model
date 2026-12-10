@@ -1,0 +1,237 @@
+// Gateway smoke check: runs the built gateway against fake providers on loopback.
+// Usage: npm run smoke
+const assert = require("node:assert/strict");
+const http = require("node:http");
+const path = require("node:path");
+const { startGateway } = require(path.join(__dirname, "..", "dist", "gateway.js"));
+
+const GW = 43991, UP = 43992, TOKEN = "smoke-token";
+const seen = [];
+const counters = {};
+let passed = 0;
+const check = (name, fn) => Promise.resolve().then(fn).then(() => { passed++; console.log(`  ok  ${name}`); }, (error) => { console.error(`FAIL  ${name}\n      ${error.message}`); process.exitCode = 1; });
+
+const upstream = http.createServer((req, res) => {
+  let raw = "";
+  req.on("data", (chunk) => (raw += chunk));
+  req.on("end", () => {
+    const body = raw ? JSON.parse(raw) : {};
+    seen.push({ url: req.url, headers: req.headers, body });
+    const json = (status, value, headers = {}) => { res.writeHead(status, { "content-type": "application/json", ...headers }); res.end(JSON.stringify(value)); };
+    const sse = (frames) => { res.writeHead(200, { "content-type": "text/event-stream" }); for (const frame of frames) res.write(frame); res.end(); };
+    const data = (value, event) => `${event ? `event: ${event}\n` : ""}data: ${JSON.stringify(value)}\n\n`;
+
+    if (req.url.startsWith("/oa/")) {
+      const hits = (counters[body.model] = (counters[body.model] || 0) + 1);
+      if (body.model === "down") return json(500, { error: { message: "boom" } });
+      if (body.model === "overflow") return json(400, { error: { message: "This model's maximum context length is 8192 tokens." } });
+      if (body.model === "flaky" && hits <= 2) return json(503, { error: { message: "busy" } });
+      if (body.model === "no-usage-opt" && body.stream_options) return json(400, { error: { message: "Unrecognized request argument supplied: stream_options" } });
+      if (!body.stream) return json(200, { id: "c1", choices: [{ message: { content: "merhaba" }, finish_reason: "stop" }], usage: { prompt_tokens: 111, completion_tokens: 3, prompt_tokens_details: { cached_tokens: 100 } } });
+      return sse([
+        data({ choices: [{ delta: { reasoning_content: "thinking it over" } }] }),
+        data({ choices: [{ delta: { content: "Reading " } }] }),
+        data({ choices: [{ delta: { content: "the file." } }] }),
+        data({ choices: [{ delta: { tool_calls: [{ index: 0, id: "call_1", function: { name: "Read", arguments: "{\"file_" } }] } }] }),
+        data({ choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: "path\":\"a.txt\"}" } }] } }] }),
+        data({ choices: [{ delta: {}, finish_reason: "tool_calls" }] }),
+        ...(body.stream_options?.include_usage ? [data({ choices: [], usage: { prompt_tokens: 1234, completion_tokens: 56 } })] : []),
+        "data: [DONE]\n\n"
+      ]);
+    }
+    if (req.url.startsWith("/gm/")) return sse([
+      data({ candidates: [{ content: { parts: [{ text: "planning", thought: true }] } }] }),
+      data({ candidates: [{ content: { parts: [{ text: "Sure." }, { functionCall: { name: "Read", args: { file_path: "a.txt" } }, thoughtSignature: "SIG-123" }] }, finishReason: "STOP" }], usageMetadata: { promptTokenCount: 90, candidatesTokenCount: 7, thoughtsTokenCount: 3 } })
+    ]);
+    if (req.url.startsWith("/rs/")) return sse([
+      data({ type: "response.output_text.delta", delta: "Hi" }, "response.output_text.delta"),
+      data({ type: "response.output_item.added", item: { type: "function_call", id: "fc_1", call_id: "call_9", name: "Read" } }, "response.output_item.added"),
+      data({ type: "response.function_call_arguments.delta", item_id: "fc_1", delta: "{\"file_path\":\"b.txt\"}" }, "response.function_call_arguments.delta"),
+      data({ type: "response.completed", response: { status: "completed", usage: { input_tokens: 40, output_tokens: 9 } } }, "response.completed")
+    ]);
+    if (req.url === "/an/v1/messages/count_tokens") return json(200, { input_tokens: 77 });
+    if (req.url.startsWith("/an/")) {
+      if (body.model === "an-err") return json(429, { type: "error", error: { type: "rate_limit_error", message: "slow down" } }, { "retry-after": "7" });
+      return sse([
+        data({ type: "message_start", message: { id: "msg_1", model: body.model, usage: { input_tokens: 21, output_tokens: 1 } } }, "message_start"),
+        data({ type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 17 } }, "message_delta"),
+        data({ type: "message_stop" }, "message_stop")
+      ]);
+    }
+    json(404, { error: { message: "unknown fake route" } });
+  });
+});
+
+const route = (alias, upstreamModel, extra = {}) => ({ desktopModelId: alias, upstreamModelId: upstreamModel, behavesAs: "claude-sonnet-5", enabled: true, ...extra });
+const profiles = [
+  { secret: "sk-up", profile: { id: "p1", providerId: "custom", label: "Chat", apiFormat: "openai", auth: "bearer", enabled: true, upstreamBaseUrl: `http://127.0.0.1:${UP}/oa/v1`, headers: { "X-Team": "blue" },
+      models: [route("oa-plain", "plain", { displayName: "Plain One" }), route("oa-nousage", "no-usage-opt"), route("oa-flaky", "flaky"), route("oa-down", "down", { fallbacks: ["gm-pro"] }), route("oa-overflow", "overflow"), route("oa-off", "plain", { enabled: false })] } },
+  { secret: "g-key", profile: { id: "p2", providerId: "google", label: "Gemini", apiFormat: "google", auth: "google-api-key", enabled: true, upstreamBaseUrl: `http://127.0.0.1:${UP}/gm`, models: [route("gm-pro", "gemini-3-pro", { supports1m: true })] } },
+  { secret: "r-key", profile: { id: "p3", providerId: "openai", label: "Responses", apiFormat: "responses", auth: "bearer", enabled: true, upstreamBaseUrl: `http://127.0.0.1:${UP}/rs/v1`, models: [route("rs-gpt", "gpt-5-codex")] } },
+  { secret: "a-key", profile: { id: "p4", providerId: "anthropic", label: "Native", apiFormat: "anthropic", auth: "x-api-key", enabled: true, maxRetries: 0, upstreamBaseUrl: `http://127.0.0.1:${UP}/an`, models: [route("an-sonnet", "claude-x"), route("an-err", "an-err")] } },
+  { profile: { id: "p5", providerId: "custom", label: "Disabled", apiFormat: "openai", auth: "none", enabled: false, upstreamBaseUrl: `http://127.0.0.1:${UP}/oa/v1`, models: [route("hidden", "plain")] } }
+];
+
+const request = (model, stream, extra = {}) => ({
+  model, stream, max_tokens: 4096, thinking: { type: "adaptive" },
+  system: [{ type: "text", text: "You are Claude Code.", cache_control: { type: "ephemeral" } }],
+  tools: [
+    { name: "Read", description: "Read a file", input_schema: { $schema: "https://json-schema.org/draft/2020-12/schema", type: "object", additionalProperties: false, properties: { file_path: { type: "string" }, mode: { const: "text" }, limit: { type: ["integer", "null"], exclusiveMinimum: 0 } }, required: ["file_path", "ghost"] } },
+    { name: "mcp__db__query", description: "Deferred tool", defer_loading: true, input_schema: { type: "object", properties: {} } },
+    { type: "web_search_20250305", name: "web_search" }
+  ],
+  messages: [
+    { role: "user", content: [{ type: "text", text: "read a.txt" }] },
+    { role: "assistant", content: [{ type: "thinking", thinking: "...", signature: "sig" }, { type: "text", text: "On it." }, { type: "tool_use", id: "toolu_1", name: "Read", input: { file_path: "a.txt" } }] },
+    { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_1", content: [{ type: "text", text: "contents" }, { type: "image", source: { type: "base64", media_type: "image/png", data: "AAAA" } }] }, { type: "text", text: "continue" }] }
+  ],
+  ...extra
+});
+
+async function call(pathname, body, headers = { authorization: `Bearer ${TOKEN}` }) {
+  const response = await fetch(`http://127.0.0.1:${GW}${pathname}`, { method: body ? "POST" : "GET", headers: { "content-type": "application/json", "anthropic-version": "2023-06-01", "anthropic-beta": "context-1m-2025-08-07", ...headers }, body: body ? JSON.stringify(body) : undefined });
+  const text = await response.text();
+  const events = text.split("\n\n").filter((frame) => frame.includes("data:")).map((frame) => JSON.parse(frame.split("\n").find((line) => line.startsWith("data:")).slice(5)));
+  let json; try { json = JSON.parse(text); } catch { json = undefined; }
+  return { status: response.status, headers: response.headers, text, events, json };
+}
+const lastSeen = () => seen[seen.length - 1];
+
+(async () => {
+  await new Promise((resolve) => upstream.listen(UP, "127.0.0.1", resolve));
+  const logs = [];
+  const gateway = await startGateway({ port: GW, gatewayToken: TOKEN, profiles: () => profiles, onLog: (entry) => logs.push(entry) });
+
+  await check("rejects a wrong gateway key and accepts x-api-key", async () => {
+    assert.equal((await call("/v1/models", null, { authorization: "Bearer nope" })).status, 401);
+    assert.equal((await call("/v1/models", null, { "x-api-key": TOKEN })).status, 200);
+  });
+  await check("lists enabled routes from every enabled provider", async () => {
+    const { json } = await call("/v1/models?limit=1000");
+    const ids = json.data.map((model) => model.id);
+    assert.deepEqual(ids, ["oa-plain", "oa-nousage", "oa-flaky", "oa-down", "oa-overflow", "gm-pro", "rs-gpt", "an-sonnet", "an-err"]);
+    assert.equal(json.data[0].display_name, "Plain One");
+    assert.equal(json.data.find((model) => model.id === "gm-pro").supports_1m, true);
+  });
+  await check("answers 404 for a model that is not routed", async () => {
+    assert.equal((await call("/v1/messages", request("hidden", false))).status, 404);
+    assert.equal((await call("/v1/messages", request("oa-off", false))).status, 404);
+  });
+  await check("chat completions: complete response with cached-token usage", async () => {
+    const { status, json } = await call("/v1/messages", request("oa-plain", false));
+    assert.equal(status, 200);
+    assert.equal(json.content[0].text, "merhaba");
+    assert.deepEqual([json.usage.input_tokens, json.usage.cache_read_input_tokens, json.usage.output_tokens], [11, 100, 3]);
+  });
+  await check("chat completions: request translation", async () => {
+    await call("/v1/messages", request("oa-plain[1m]", true));
+    const { body, headers } = lastSeen();
+    assert.equal(body.model, "plain");
+    assert.deepEqual(body.messages.map((message) => message.role), ["system", "user", "assistant", "tool", "user"]);
+    assert.equal(body.messages[2].content, "On it.");
+    assert.equal(body.messages[3].content, "contents");
+    assert.equal(body.messages[4].content[0].type, "image_url");
+    assert.deepEqual(body.tools.map((tool) => tool.function.name), ["Read", "mcp__db__query"]);
+    assert.deepEqual(body.stream_options, { include_usage: true });
+    assert.equal(headers["x-team"], "blue");
+    assert.equal(headers.authorization, "Bearer sk-up");
+  });
+  await check("chat completions: stream becomes ordered Anthropic events with real usage", async () => {
+    const { events } = await call("/v1/messages", request("oa-plain", true));
+    const shape = events.map((event) => event.type === "content_block_start" ? `start:${event.content_block.type}` : event.type === "content_block_stop" ? `stop:${event.index}` : event.type);
+    assert.deepEqual(shape.filter((item) => item !== "content_block_delta"), ["message_start", "start:thinking", "stop:0", "start:text", "stop:1", "start:tool_use", "stop:2", "message_delta", "message_stop"]);
+    const args = events.filter((event) => event.delta?.type === "input_json_delta").map((event) => event.delta.partial_json).join("");
+    assert.deepEqual(JSON.parse(args), { file_path: "a.txt" });
+    const final = events.find((event) => event.type === "message_delta");
+    assert.equal(final.delta.stop_reason, "tool_use");
+    assert.deepEqual([final.usage.input_tokens, final.usage.output_tokens], [1234, 56]);
+  });
+  await check("drops reasoning when the client did not ask for thinking", async () => {
+    const { events } = await call("/v1/messages", request("oa-plain", true, { thinking: undefined }));
+    assert.equal(events.some((event) => event.content_block?.type === "thinking"), false);
+  });
+  await check("retries without stream_options when a server rejects it, with estimated usage", async () => {
+    const { status, events } = await call("/v1/messages", request("oa-nousage", true));
+    assert.equal(status, 200);
+    const usage = events.find((event) => event.type === "message_delta").usage;
+    assert.ok(usage.input_tokens > 50 && usage.output_tokens > 0, JSON.stringify(usage));
+  });
+  await check("retries 503 and succeeds on the third attempt", async () => {
+    const { status } = await call("/v1/messages", request("oa-flaky", false));
+    assert.equal(status, 200);
+    assert.equal(logs[logs.length - 1].attempts, 3);
+  });
+  await check("falls back to another provider's model when the primary keeps failing", async () => {
+    const { status, events } = await call("/v1/messages", request("oa-down", true));
+    assert.equal(status, 200);
+    assert.equal(events[0].message.model, "gm-pro");
+    const entry = logs[logs.length - 1];
+    assert.deepEqual([entry.model, entry.provider, entry.fallbackFrom], ["gm-pro", "Gemini", "oa-down"]);
+  });
+  await check("maps a provider context overflow to the phrase Claude Code compacts on", async () => {
+    const { status, json } = await call("/v1/messages", request("oa-overflow", false));
+    assert.equal(status, 400);
+    assert.match(json.error.message, /^prompt is too long/);
+  });
+  await check("gemini: sanitised tool schema, thinking, and thought-signature round trip", async () => {
+    const first = await call("/v1/messages", request("gm-pro", true));
+    const sent = lastSeen();
+    assert.equal(sent.url, "/gm/v1beta/models/gemini-3-pro:streamGenerateContent?alt=sse");
+    assert.equal(sent.headers["x-goog-api-key"], "g-key");
+    const schema = sent.body.tools[0].functionDeclarations[0].parameters;
+    assert.deepEqual(Object.keys(schema).sort(), ["properties", "required", "type"]);
+    assert.deepEqual(schema.required, ["file_path"]);
+    assert.deepEqual(schema.properties.mode, { enum: ["text"], type: "string" });
+    assert.deepEqual(schema.properties.limit, { nullable: true, type: "integer" });
+    assert.equal(sent.body.generationConfig.thinkingConfig.includeThoughts, true);
+    const blocks = first.events.filter((event) => event.type === "content_block_start").map((event) => event.content_block);
+    assert.deepEqual(blocks.map((block) => block.type), ["thinking", "text", "tool_use"]);
+    assert.equal(first.events.find((event) => event.type === "message_delta").usage.output_tokens, 10);
+    const followUp = request("gm-pro", true);
+    followUp.messages.push({ role: "assistant", content: [{ type: "tool_use", id: blocks[2].id, name: "Read", input: { file_path: "a.txt" } }] }, { role: "user", content: [{ type: "tool_result", tool_use_id: blocks[2].id, content: "done" }] });
+    await call("/v1/messages", followUp);
+    const modelTurn = lastSeen().body.contents.filter((content) => content.role === "model").pop();
+    assert.equal(modelTurn.parts[0].thoughtSignature, "SIG-123");
+  });
+  await check("responses: assistant history uses output_text and the stream yields a tool call", async () => {
+    const { events } = await call("/v1/messages", request("rs-gpt", true));
+    const sent = lastSeen().body;
+    assert.equal(sent.input.find((item) => item.role === "assistant").content[0].type, "output_text");
+    assert.equal(sent.input.find((item) => item.type === "function_call_output").output, "contents");
+    assert.equal(sent.reasoning.summary, "auto");
+    const tool = events.find((event) => event.content_block?.type === "tool_use").content_block;
+    assert.deepEqual([tool.id, tool.name], ["call_9", "Read"]);
+    assert.equal(events.find((event) => event.type === "message_delta").usage.input_tokens, 40);
+  });
+  await check("anthropic: passthrough keeps body and beta headers, logs usage", async () => {
+    const { status, events } = await call("/v1/messages", request("an-sonnet", true));
+    const sent = lastSeen();
+    assert.equal(status, 200);
+    assert.equal(sent.body.model, "claude-x");
+    assert.equal(sent.body.system[0].cache_control.type, "ephemeral");
+    assert.equal(sent.headers["anthropic-beta"], "context-1m-2025-08-07");
+    assert.equal(sent.headers["x-api-key"], "a-key");
+    assert.equal(events.length, 3);
+    const entry = logs[logs.length - 1];
+    assert.deepEqual([entry.inputTokens, entry.outputTokens], [21, 17]);
+  });
+  await check("anthropic: provider errors are forwarded unchanged", async () => {
+    const { status, json, headers } = await call("/v1/messages", request("an-err", false));
+    assert.equal(status, 429);
+    assert.deepEqual(json, { type: "error", error: { type: "rate_limit_error", message: "slow down" } });
+    assert.equal(headers.get("retry-after"), "7");
+  });
+  await check("count_tokens: exact for anthropic, estimated otherwise", async () => {
+    assert.equal((await call("/v1/messages/count_tokens", request("an-sonnet", false))).json.input_tokens, 77);
+    assert.ok((await call("/v1/messages/count_tokens", request("oa-plain", false))).json.input_tokens > 50);
+  });
+  await check("profile edits apply without restarting the gateway", async () => {
+    profiles[4].profile.enabled = true;
+    assert.equal((await call("/v1/messages", request("hidden", false))).status, 200);
+    profiles[4].profile.enabled = false;
+  });
+
+  await gateway.close();
+  upstream.close();
+  console.log(`\n${passed} checks passed${process.exitCode ? ", some failed" : ""}.`);
+})().catch((error) => { console.error("Smoke run crashed:", error); process.exit(1); });

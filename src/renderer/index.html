@@ -1,0 +1,336 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Model Bridge</title>
+  <link rel="stylesheet" href="./app.css" />
+  <script defer src="./renderer.js"></script>
+</head>
+<body>
+
+<aside class="sidebar" id="sidebar">
+  <div class="sidebar-header">
+    <svg class="logo" viewBox="0 0 24 24" aria-hidden="true"><path fill-rule="evenodd" d="M17.3041 3.541h-3.6718l6.696 16.918H24Zm-10.6082 0L0 20.459h3.7442l1.3693-3.5527h7.0052l1.3693 3.5527h3.7442L10.5363 3.541Zm-.3712 10.2232 2.2914-5.9456 2.2914 5.9456Z"/></svg>
+    <div class="brand"><h1>Model Bridge</h1><span>Claude Model Gateway</span></div>
+  </div>
+  <nav class="nav" aria-label="Sections">
+    <button class="nav-item active" data-tab="dashboard" type="button">
+      <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9"/><rect x="14" y="3" width="7" height="5"/><rect x="14" y="12" width="7" height="9"/><rect x="3" y="16" width="7" height="5"/></svg>
+      <span>Dashboard</span>
+    </button>
+    <button class="nav-item" data-tab="models" type="button">
+      <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>
+      <span>Models</span>
+      <span class="badge" id="models-badge">0</span>
+    </button>
+    <button class="nav-item" data-tab="providers" type="button">
+      <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><line x1="6" y1="6.5" x2="6.01" y2="6.5"/><line x1="6" y1="17.5" x2="6.01" y2="17.5"/></svg>
+      <span>Providers</span>
+    </button>
+    <button class="nav-item" data-tab="requests" type="button">
+      <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+      <span>Requests</span>
+      <span class="badge" id="requests-badge">0</span>
+    </button>
+    <button class="nav-item" data-tab="desktop" type="button">
+      <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+      <span>Claude Desktop</span>
+    </button>
+    <button class="nav-item" data-tab="code" type="button">
+      <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+      <span>Claude Code</span>
+    </button>
+    <button class="nav-item" data-tab="settings" type="button">
+      <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+      <span>Settings</span>
+    </button>
+  </nav>
+  <div class="sidebar-footer">
+    <div class="proxy-status-indicator offline" id="status-dot"></div>
+    <div class="footer-info">
+      <div class="p-status" id="status-text">Stopped</div>
+      <div class="p-provider" id="status-sub">127.0.0.1:4317</div>
+    </div>
+  </div>
+  <button class="sidebar-toggle" id="sidebar-toggle" type="button" title="Collapse or expand the menu">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
+    <span>Collapse</span>
+  </button>
+</aside>
+
+<div class="main">
+  <header class="topbar">
+    <div class="topbar-left"><h2 id="page-title">Dashboard</h2></div>
+    <div class="search-wrap topbar-search">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+      <input type="search" id="global-search" placeholder="Search (/)…" aria-label="Search models, providers, and requests" />
+    </div>
+    <div class="topbar-actions">
+      <button class="btn btn-primary" id="toggle-gateway" type="button">Start gateway</button>
+      <span class="window-controls">
+        <button class="win-btn" id="minimize-window" type="button" aria-label="Minimize"><svg viewBox="0 0 12 12"><line x1="2" y1="6" x2="10" y2="6"/></svg></button>
+        <button class="win-btn" id="maximize-window" type="button" aria-label="Maximize"><svg viewBox="0 0 12 12"><rect x="2.5" y="2.5" width="7" height="7"/></svg></button>
+        <button class="win-btn close" id="close-window" type="button" aria-label="Close"><svg viewBox="0 0 12 12"><line x1="2.5" y1="2.5" x2="9.5" y2="9.5"/><line x1="9.5" y1="2.5" x2="2.5" y2="9.5"/></svg></button>
+      </span>
+    </div>
+  </header>
+
+  <main class="content" id="content">
+
+    <section class="section active" id="sec-dashboard">
+      <div class="stat-grid">
+        <div class="stat-card">
+          <div class="icon-wrap purple"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg></div>
+          <div class="s-label">Requests</div><div class="s-value" id="stat-requests">0</div><div class="s-sub">since Model Bridge opened</div>
+        </div>
+        <div class="stat-card">
+          <div class="icon-wrap green"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg></div>
+          <div class="s-label">Tokens</div><div class="s-value" id="stat-tokens">0</div><div class="s-sub">prompt + output</div>
+        </div>
+        <div class="stat-card">
+          <div class="icon-wrap blue"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg></div>
+          <div class="s-label">Prompt tokens</div><div class="s-value" id="stat-in">0</div><div class="s-sub">sent to models</div>
+        </div>
+        <div class="stat-card">
+          <div class="icon-wrap purple"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></div>
+          <div class="s-label">Output tokens</div><div class="s-value" id="stat-out">0</div><div class="s-sub">generated by models</div>
+        </div>
+        <div class="stat-card">
+          <div class="icon-wrap yellow"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg></div>
+          <div class="s-label">Median duration</div><div class="s-value" id="stat-latency">–</div><div class="s-sub">successful requests</div>
+        </div>
+        <div class="stat-card">
+          <div class="icon-wrap red"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg></div>
+          <div class="s-label">Errors</div><div class="s-value" id="stat-errors">0</div><div class="s-sub">failed requests</div>
+        </div>
+      </div>
+
+      <div class="config-row">
+        <div class="info-card">
+          <div class="ic-label">Gateway</div>
+          <div class="ic-value"><span class="dot" id="dash-gateway-dot"></span><span id="dash-gateway">Stopped</span></div>
+          <div class="ic-sub" id="dash-gateway-sub">http://127.0.0.1:4317</div>
+        </div>
+        <div class="info-card">
+          <div class="ic-label">Connected model pickers</div>
+          <div class="ic-value" id="dash-picker">0 models</div>
+          <div class="ic-sub" id="dash-picker-sub">Add a provider and its models to list them in Claude Desktop.</div>
+        </div>
+      </div>
+
+      <div class="form-section">
+        <div class="section-head">
+          <div><h3>Enabled gateway models</h3><p>These routes are available to connected Claude Desktop and Claude Code model pickers.</p></div>
+          <button class="btn" type="button" data-goto="models">Manage models</button>
+        </div>
+        <div class="table-wrap inner">
+          <table>
+            <thead><tr><th>Name in the picker</th><th>Alias</th><th>Provider</th><th>Provider model</th><th>Behaves like</th></tr></thead>
+            <tbody id="picker-body"></tbody>
+          </table>
+          <div class="empty-state hidden" id="picker-empty"><p>No models are listed yet</p><span class="sub">Add a provider, then add or fetch its models.</span></div>
+        </div>
+      </div>
+
+      <div class="form-section">
+        <div class="section-head">
+          <div><h3>Recent requests</h3><p>The latest requests Claude Desktop sent through the gateway.</p></div>
+          <button class="btn" type="button" data-goto="requests">All requests</button>
+        </div>
+        <div class="table-wrap inner">
+          <table>
+            <thead><tr><th>Time</th><th>Model</th><th>Provider</th><th>Result</th><th class="num">Duration</th><th class="num">In</th><th class="num">Out</th></tr></thead>
+            <tbody id="recent-body"></tbody>
+          </table>
+          <div class="empty-state" id="recent-empty"><p>No requests yet</p><span class="sub">Start the gateway, then send a message from Claude Desktop.</span></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="sec-models">
+      <div class="form-section">
+        <div class="section-head">
+          <div><h3 class="lg">Custom models</h3><p>Provider connections and the models available to connected Claude clients.</p></div>
+          <button class="btn btn-primary" id="add-model" type="button">Add model</button>
+        </div>
+        <div class="chip-row">
+          <button class="btn" id="add-provider-chip" type="button">Add provider</button>
+          <button class="btn" id="export-config-chip" type="button">Export configuration</button>
+          <button class="btn" type="button" data-goto="desktop">Claude Desktop setup</button>
+        </div>
+        <label class="field-label" for="model-search">Search models</label>
+        <input class="input" id="model-search" type="search" placeholder="Search by name, model ID or provider" />
+        <div id="model-groups"></div>
+      </div>
+    </section>
+
+    <section class="section" id="sec-providers">
+      <div class="form-section">
+        <div class="section-head">
+          <div><h3>Provider connections</h3><p>API keys are encrypted with Windows protected storage and never leave this computer.</p></div>
+          <button class="btn btn-primary" id="add-provider" type="button">Add provider</button>
+        </div>
+        <div class="notice hidden" id="storage-warning">Protected storage is unavailable, so API keys cannot be saved. Set up the system keychain, then restart Model Bridge.</div>
+        <div class="provider-config-grid" id="provider-grid"></div>
+        <div class="empty-state hidden" id="provider-empty"><p>No providers yet</p><span class="sub">Add one to connect its models to Claude Desktop.</span></div>
+      </div>
+    </section>
+
+    <section class="section" id="sec-requests">
+      <div class="filter-bar">
+        <div class="search-wrap">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          <input type="search" id="request-search" placeholder="Filter by model, provider or note" aria-label="Filter requests" />
+        </div>
+        <span class="count" id="request-count">0 requests</span>
+        <button class="btn btn-sm" id="clear-log" type="button">Clear list</button>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Time</th><th>Model</th><th>Provider</th><th>Format</th><th>Result</th><th class="num">Duration</th><th class="num">In</th><th class="num">Out</th><th>Notes</th></tr></thead>
+          <tbody id="log-body"></tbody>
+        </table>
+        <div class="empty-state" id="log-empty"><p>No requests yet</p><span class="sub">Start the gateway, then send a message from Claude Desktop. Requests are kept in memory only.</span></div>
+      </div>
+    </section>
+
+    <section class="section" id="sec-desktop">
+      <div class="form-section">
+        <div class="section-head">
+          <div><h3>Connect Claude Desktop</h3><p>Claude Desktop reads one configuration file, then lists your models in its model picker. Code sessions started in Claude Desktop use this third-party provider configuration too.</p></div>
+          <button class="btn" id="open-docs" type="button">Official setup guide</button>
+        </div>
+        <ol class="steps">
+          <li><span class="step-number">1</span><div><h4>Export the configuration file</h4><p id="export-summary">Add a provider with at least one listed model first.</p><button class="btn btn-primary" id="export-config" type="button">Export configuration file</button></div></li>
+          <li><span class="step-number">2</span><div><h4>Turn on Developer Mode in Claude Desktop</h4><p>Open <b>Help</b>, then <b>Troubleshooting</b>, then <b>Enable Developer Mode</b>.</p></div></li>
+          <li><span class="step-number">3</span><div><h4>Import the file and relaunch</h4><p>Open <b>Developer</b>, then <b>Configure Third-Party Inference…</b>. Choose <b>Import configuration…</b>, pick the exported file, then <b>Apply Changes</b> and <b>Relaunch now</b>.</p><p class="muted">Claude Desktop then runs on your models instead of your Claude subscription. To switch back, choose the Claude.ai sign-in on its login screen.</p></div></li>
+        </ol>
+      </div>
+      <div class="form-section">
+        <div class="section-head"><div><h3>What the file tells Claude Desktop</h3><p>Changes here apply to the next export.</p></div></div>
+        <label class="setting"><span class="switch"><input type="checkbox" data-setting="disableToolSearch" /><span class="switch-track"></span></span><span class="setting-copy"><b>Send every tool definition up front</b><small>Recommended. Loading tools on demand only works with Anthropic's own endpoints.</small></span></label>
+        <label class="setting"><span class="switch"><input type="checkbox" data-setting="disableAutoModeChecks" /><span class="switch-track"></span></span><span class="setting-copy"><b>Use Claude Desktop's built-in Auto mode check</b><small>Recommended. The server-side check sends folder paths and your user name to the provider, and only Anthropic's endpoints understand it.</small></span></label>
+        <label class="setting"><span class="switch"><input type="checkbox" data-setting="liveDiscovery" /><span class="switch-track"></span></span><span class="setting-copy"><b>Let Claude Desktop read the model list from the gateway</b><small>New models then appear in Claude Desktop and its Code sessions after restart, with no new import. Effort levels and context limits fall back to Claude Desktop's defaults.</small></span></label>
+      </div>
+    </section>
+
+    <section class="section" id="sec-code">
+      <div class="form-section">
+        <div class="section-head">
+          <div><h3>Claude Code in Claude Desktop</h3><p>For the Code tab shown in Claude Desktop, use its third-party inference configuration. Desktop passes that provider configuration to the Code sessions it starts.</p></div>
+        </div>
+        <ol class="steps">
+          <li><span class="step-number">1</span><div><h4>Export and import the Desktop configuration</h4><p>Use the existing Claude Desktop setup. Its exported <code>inferenceModels</code> list carries your gateway models into Desktop's Code sessions.</p><button class="btn btn-primary" type="button" data-goto="desktop">Open Claude Desktop setup</button></div></li>
+          <li><span class="step-number">2</span><div><h4>Restart Desktop and choose a model</h4><p>Open the Code tab's model picker, then choose <b>More models</b>. With gateway discovery off, export and import again after changing models. With it on, restart Desktop to refresh the list.</p></div></li>
+        </ol>
+        <p class="muted">Claude Desktop rejects gateway route IDs that do not look Anthropic-related. Model Bridge exports a stable <code>claude-…</code> route ID, shows your configured model name in the picker, and maps requests to the actual provider model. The Claude-shaped ID is only a compatibility alias.</p>
+      </div>
+      <div class="form-section">
+        <div class="section-head"><div><h3>Claude Code CLI and IDE</h3><p>For a terminal session or an IDE extension, configure Claude Code's documented gateway variables and model discovery here.</p></div><button class="btn" id="open-claude-code-docs" type="button">Official gateway guide</button></div>
+        <ol class="steps">
+          <li><span class="step-number">1</span><div><h4>Configure CLI and IDE settings</h4><p>Model Bridge merges the gateway URL, its local access token, and model discovery settings into your Claude Code user settings file.</p><button class="btn btn-primary" id="configure-claude-code" type="button">Configure CLI and IDE</button></div></li>
+          <li><span class="step-number">2</span><div><h4>Restart the CLI or IDE session</h4><p>Open <code>/model</code> and choose <b>More models</b>. Enabled gateway models are discovered at startup.</p></div></li>
+        </ol>
+        <p class="muted">This settings-file setup is for CLI and IDE sessions; it does not configure the Code tab in Claude Desktop. The gateway token is stored as plain text in your Claude Code <code>settings.json</code>, so keep that file private. All CLI and IDE Claude Code API requests use Model Bridge while these settings are enabled.</p>
+      </div>
+      <div class="form-section">
+        <div class="section-head"><div><h3>CLI and IDE model discovery</h3><p>Claude Code asks the gateway for enabled models at startup. Model Bridge gives its picker-compatible model IDs a private prefix, then maps each request back to the provider model you configured.</p></div></div>
+        <div class="config-row">
+          <div class="info-card"><div class="ic-label">Endpoint</div><div class="ic-value mono">/v1/models</div><div class="ic-sub">Official Claude Code gateway discovery</div></div>
+          <div class="info-card"><div class="ic-label">Model list</div><div class="ic-value">Enabled gateway routes</div><div class="ic-sub">Provider additions and changes appear after Claude Code restarts.</div></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="sec-settings">
+      <div class="form-section">
+        <div class="section-head"><div><h3>Keeping the gateway available</h3><p>Claude Desktop can only answer while the gateway runs.</p></div></div>
+        <label class="setting"><span class="switch"><input type="checkbox" data-setting="autoStartGateway" /><span class="switch-track"></span></span><span class="setting-copy"><b>Start the gateway when Model Bridge opens</b></span></label>
+        <label class="setting"><span class="switch"><input type="checkbox" data-setting="minimizeToTray" /><span class="switch-track"></span></span><span class="setting-copy"><b>Keep running in the tray when the window is closed</b><small>Applies while the gateway is running. Quit from the tray icon.</small></span></label>
+        <label class="setting"><span class="switch"><input type="checkbox" data-setting="launchAtLogin" /><span class="switch-track"></span></span><span class="setting-copy"><b>Open Model Bridge when you sign in to Windows</b><small id="login-hint">It opens in the tray.</small></span></label>
+      </div>
+      <div class="config-row">
+        <div class="info-card">
+          <div class="ic-label">Key storage</div>
+          <div class="ic-value"><span class="dot" id="storage-dot"></span><span id="storage-state">Checking…</span></div>
+          <div class="ic-sub" id="storage-copy"></div>
+        </div>
+        <div class="info-card">
+          <div class="ic-label">Version</div>
+          <div class="ic-value" id="app-version">–</div>
+          <div class="ic-sub">The gateway listens on this computer only.</div>
+        </div>
+      </div>
+    </section>
+
+  </main>
+</div>
+
+<div class="modal-backdrop hidden" id="provider-modal" role="dialog" aria-modal="true" aria-labelledby="provider-modal-title">
+  <form class="modal" id="provider-form" autocomplete="off">
+    <div class="modal-head"><h3 id="provider-modal-title">Add provider</h3><button class="btn" type="button" data-close>Close</button></div>
+    <div class="form-group"><label for="p-preset">Provider</label><select id="p-preset"></select><div class="hint">Fills in the URL, format, and authentication. All three stay editable.</div></div>
+    <div class="form-group"><label for="p-label">Provider name</label><input id="p-label" maxlength="48" placeholder="OpenRouter, Ollama, company gateway" required /></div>
+    <div class="form-group"><label for="p-url">API URL</label><input id="p-url" type="url" placeholder="https://api.example.com/v1" required /><div class="hint">A base URL or a full endpoint URL. Plain HTTP is accepted only for servers on this computer.</div></div>
+    <div class="form-row">
+      <div class="form-group"><label for="p-format">API format</label><select id="p-format"><option value="openai">OpenAI compatible (Chat Completions)</option><option value="responses">OpenAI Responses</option><option value="anthropic">Anthropic Messages</option><option value="google">Google Gemini</option></select></div>
+      <div class="form-group"><label for="p-auth">Authentication</label><select id="p-auth"><option value="bearer">Authorization: Bearer</option><option value="x-api-key">x-api-key</option><option value="google-api-key">x-goog-api-key</option><option value="none">No authentication</option></select></div>
+    </div>
+    <div class="form-group"><label for="p-secret">API key <span class="key-state" id="p-key-state"></span></label><input id="p-secret" type="password" placeholder="Enter provider API key" autocomplete="new-password" /><div class="hint" id="p-key-hint"></div></div>
+    <details class="advanced" id="p-advanced">
+      <summary>Advanced settings</summary>
+      <div class="form-group"><label for="p-headers">Extra request headers</label><textarea id="p-headers" rows="3" spellcheck="false" placeholder="HTTP-Referer: https://example.com&#10;X-Title: My workstation"></textarea><div class="hint">One per line, as Name: value. These are saved unencrypted, so keep keys in the API key field.</div></div>
+      <div class="form-row">
+        <div class="form-group"><label for="p-timeout">Wait for a response (seconds)</label><input id="p-timeout" type="number" min="5" max="1800" placeholder="600" /></div>
+        <div class="form-group"><label for="p-retries">Retries</label><input id="p-retries" type="number" min="0" max="5" placeholder="2" /></div>
+      </div>
+    </details>
+    <div class="modal-actions">
+      <button class="btn" id="p-save-fetch" type="button">Save and fetch models</button>
+      <button class="btn btn-primary" id="p-save" type="submit">Save provider</button>
+    </div>
+  </form>
+</div>
+
+<div class="modal-backdrop hidden" id="model-modal" role="dialog" aria-modal="true" aria-labelledby="model-modal-title">
+  <form class="modal" id="model-form" autocomplete="off">
+    <div class="modal-head"><h3 id="model-modal-title">Add custom model</h3><button class="btn" type="button" data-close>Close</button></div>
+    <div class="form-group"><label for="m-provider">Provider</label><select id="m-provider"></select></div>
+    <div id="m-fields">
+      <div class="form-row">
+        <div class="form-group"><label for="m-upstream">Provider model ID</label><input class="mono" id="m-upstream" maxlength="256" placeholder="provider/model-name" required /></div>
+        <div class="form-group"><label for="m-name">Display name</label><input id="m-name" maxlength="64" placeholder="Name shown in Claude's model pickers" /></div>
+      </div>
+      <div class="form-group"><label for="m-alias">Desktop alias (unique)</label><input class="mono" id="m-alias" maxlength="128" placeholder="Generated from the model ID when left blank" pattern="[A-Za-z0-9_][A-Za-z0-9_./:@+\-]*" title="Letters, numbers, dot, slash, colon, underscore, plus, and hyphen" /></div>
+      <div class="form-row">
+        <div class="form-group"><label for="m-behavior">Behaves like</label><input class="mono" id="m-behavior" list="claude-behaviors" maxlength="80" required /><div class="hint">The Claude model whose limits and features Claude Desktop assumes.</div></div>
+        <div class="form-group"><label for="m-effort">Highest effort level</label><select id="m-effort"><option value="">Claude Desktop's default</option><option value="low">low</option><option value="medium">medium</option><option value="high">high</option><option value="xhigh">xhigh</option><option value="max">max</option></select></div>
+      </div>
+      <div class="form-group"><label for="m-fallbacks">Fallback models</label><input class="mono" id="m-fallbacks" placeholder="alias, alias" /><div class="hint">Up to three aliases, tried in order when this model keeps failing before it starts answering.</div></div>
+      <div class="check-row">
+        <label class="check"><input id="m-enabled" type="checkbox" checked /><span>Enable gateway route</span></label>
+        <label class="check"><input id="m-1m" type="checkbox" /><span>Offer a 1M-context variant</span></label>
+      </div>
+    </div>
+    <div class="modal-actions start">
+      <button class="btn" id="m-test" type="button">Test connection</button>
+      <button class="btn" id="m-fetch" type="button">Fetch provider models</button>
+      <button class="btn btn-primary" id="m-save" type="submit">Save model</button>
+    </div>
+    <p class="modal-result hidden" id="m-result" role="status"></p>
+    <div class="picker hidden" id="m-picker">
+      <label class="field-label" for="m-pick-search">Search provider models</label>
+      <input class="input" id="m-pick-search" type="search" placeholder="Filter the provider's list" />
+      <div class="picker-bar"><span class="count" id="m-pick-count"></span><button class="btn btn-sm" id="m-pick-all" type="button">Select filtered</button><button class="btn btn-sm" id="m-pick-none" type="button">Clear selection</button></div>
+      <div class="pick-list" id="m-pick-list"></div>
+      <button class="btn btn-primary" id="m-pick-add" type="button">Add selected</button>
+    </div>
+    <datalist id="claude-behaviors"><option value="claude-sonnet-5"></option><option value="claude-sonnet-5-5"></option><option value="claude-opus-5-5"></option><option value="claude-haiku-5-5"></option><option value="claude-fable-5-2"></option><option value="claude-opus-4-8"></option><option value="claude-sonnet-4-6"></option></datalist>
+  </form>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+</body>
+</html>

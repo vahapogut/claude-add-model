@@ -1,0 +1,235 @@
+// End-to-end run of the real app: its own data directory, demo providers, fake model servers on loopback.
+// Checks the window -> preload -> main -> gateway wiring and saves the README screenshots to assets/.
+// Usage: npm run e2e   (your saved providers and keys are never read or shown)
+const { app, BrowserWindow, dialog, safeStorage } = require("electron");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const http = require("node:http");
+const os = require("node:os");
+const path = require("node:path");
+
+const root = path.join(__dirname, "..");
+const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "model-bridge-e2e-"));
+process.env.MODEL_BRIDGE_USER_DATA = dataDir;
+// Windows keeps the profile directory locked until the process is gone, so removal is best effort:
+// whatever a run leaves behind is removed at the start of the next one.
+const removeQuietly = (dir) => { try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 150 }); } catch { /* still locked */ } };
+for (const name of fs.readdirSync(os.tmpdir())) if (name.startsWith("model-bridge-e2e-") && path.join(os.tmpdir(), name) !== dataDir) removeQuietly(path.join(os.tmpdir(), name));
+process.on("exit", () => removeQuietly(dataDir));
+
+const UP = 43995, GATEWAY = 4317;
+const failures = [];
+const check = async (name, fn) => { try { await fn(); console.log(`  ok  ${name}`); } catch (error) { failures.push(name); console.error(`FAIL  ${name}\n      ${error.message}`); } };
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// ---------- fake model servers ----------
+const fake = http.createServer((req, res) => {
+  let raw = "";
+  req.on("data", (chunk) => (raw += chunk));
+  req.on("end", async () => {
+    const body = raw ? JSON.parse(raw) : {};
+    const json = (status, value) => { res.writeHead(status, { "content-type": "application/json" }); res.end(JSON.stringify(value)); };
+    if (req.method === "GET") return json(200, { data: ["qwen3-coder:30b", "deepseek-r1:32b", "llava:13b", "gemma3:27b", "codestral:22b", "llama3.3:70b", "mistral-small3.2:24b", "phi4:14b"].map((id) => ({ id })) });
+    await wait(180 + Math.floor(Math.random() * 520));
+    if (body.model === "phi4-mini") return json(404, { error: { message: "model 'phi4-mini' not found, try pulling it first" } });
+    if (req.url.startsWith("/lm/")) return json(503, { error: { message: "Model is still loading." } });
+    if (!body.stream) return json(200, { choices: [{ message: { content: "ready" }, finish_reason: "stop" }], usage: { prompt_tokens: 18, completion_tokens: 2 } });
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    const words = "The gateway translated this request and streamed the answer back.".split(" ");
+    for (const word of words) { res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: `${word} ` } }] })}\n\n`); await wait(25); }
+    res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }] })}\n\n`);
+    res.write(`data: ${JSON.stringify({ choices: [], usage: { prompt_tokens: 9000 + Math.floor(Math.random() * 30000), completion_tokens: 200 + Math.floor(Math.random() * 1800) } })}\n\n`);
+    res.end("data: [DONE]\n\n");
+  });
+});
+
+// ---------- demo providers (keys are placeholders; only the loopback servers are ever called) ----------
+const model = (alias, upstream, extra = {}) => ({ desktopModelId: alias, upstreamModelId: upstream, behavesAs: "claude-sonnet-5", enabled: true, ...extra });
+const demo = [
+  { label: "Ollama", providerPreset: "ollama", apiFormat: "openai", auth: "none", upstreamBaseUrl: `http://127.0.0.1:${UP}/v1`,
+    models: [model("qwen3-coder", "qwen3-coder:30b", { displayName: "Qwen3 Coder 30B (local)" }), model("deepseek-r1", "deepseek-r1:32b", { displayName: "DeepSeek R1 32B (local)", maxEffort: "high" }), model("phi-mini", "phi4-mini", { displayName: "Phi-4 Mini" }), model("llava", "llava:13b", { enabled: false })] },
+  { label: "LM Studio", providerPreset: "lmstudio", apiFormat: "openai", auth: "none", upstreamBaseUrl: `http://localhost:${UP}/lm/v1`, maxRetries: 1,
+    models: [model("devstral", "mistralai/devstral-small-2", { displayName: "Devstral Small", fallbacks: ["qwen3-coder"] })] },
+  { label: "OpenRouter", providerPreset: "openrouter", apiFormat: "openai", auth: "bearer", secret: "demo-key-not-real", upstreamBaseUrl: "https://openrouter.ai/api/v1", headers: { "X-Title": "Model Bridge" },
+    models: [model("kimi-k2", "moonshotai/kimi-k2", { displayName: "Kimi K2" }), model("glm-4.6", "z-ai/glm-4.6", { displayName: "GLM 4.6", fallbacks: ["kimi-k2"] })] },
+  { label: "Google Gemini", providerPreset: "google", apiFormat: "google", auth: "google-api-key", secret: "demo-key-not-real", upstreamBaseUrl: "https://generativelanguage.googleapis.com/v1beta",
+    models: [model("gemini-pro", "gemini-3-pro-preview", { displayName: "Gemini 3 Pro", supports1m: true, behavesAs: "claude-opus-5-5" })] },
+  { label: "Anthropic API", providerPreset: "anthropic", apiFormat: "anthropic", auth: "x-api-key", secret: "demo-key-not-real", upstreamBaseUrl: "https://api.anthropic.com", enabled: false,
+    models: [model("claude-sonnet-api", "claude-sonnet-5-5", { displayName: "Claude Sonnet (API key)", behavesAs: "claude-sonnet-5-5" })] }
+];
+
+async function run() {
+  await new Promise((resolve) => fake.listen(UP, "127.0.0.1", resolve));
+  require(path.join(root, "dist", "main", "main.js"));
+  let win;
+  for (let i = 0; i < 100 && !(win = BrowserWindow.getAllWindows()[0]); i++) await wait(100);
+  assert.ok(win, "The app window did not open.");
+  if (win.webContents.isLoading()) await new Promise((resolve) => win.webContents.once("did-finish-load", resolve));
+  await wait(400);
+  const page = (code) => win.webContents.executeJavaScript(`(async () => { ${code} })()`, true);
+  // A message from an earlier step would cover part of the picture, so it is dismissed first.
+  const shot = async (name) => { await page("document.getElementById('toast').classList.remove('show'); document.activeElement?.blur();"); await wait(450); fs.mkdirSync(path.join(root, "assets"), { recursive: true }); fs.writeFileSync(path.join(root, "assets", `${name}.png`), (await win.webContents.capturePage()).toPNG()); console.log(`  saved assets/${name}.png`); };
+  const tab = async (name) => { await page(`document.querySelector('.nav-item[data-tab=${name}]').click();`); await wait(250); };
+  const count = (selector) => page(`return document.querySelectorAll(${JSON.stringify(selector)}).length;`);
+  const text = (selector) => page(`return document.querySelector(${JSON.stringify(selector)}).textContent;`);
+  const click = (selector) => page(`document.querySelector(${JSON.stringify(selector)}).click();`);
+  const until = async (code, what) => { for (let i = 0; i < 80; i++) { if (await page(`return Boolean(${code});`)) return; await wait(100); } throw new Error(`Timed out waiting for ${what}.`); };
+  const listedAliases = async (token) => (await (await fetch(`http://127.0.0.1:${GATEWAY}/v1/models`, { headers: { authorization: `Bearer ${token}` } })).json()).data.map((item) => item.id);
+  const messages = async (alias, token) => {
+    const response = await fetch(`http://127.0.0.1:${GATEWAY}/v1/messages`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "anthropic-version": "2023-06-01" }, body: JSON.stringify({ model: alias, stream: true, max_tokens: 1024, messages: [{ role: "user", content: "Say hello." }] }) });
+    return { status: response.status, text: await response.text() };
+  };
+  const group = (label) => `[...document.querySelectorAll('.mm-group')].find((item) => item.querySelector('.mm-group-title').textContent.startsWith(${JSON.stringify(label)}))`;
+
+  await check("starts empty with protected key storage and no gateway", async () => {
+    const state = await page("return window.modelBridge.getState();");
+    assert.deepEqual([state.profiles.length, state.isRunning, state.keyStorageAvailable, state.version], [0, false, true, require(path.join(root, "package.json")).version]);
+    assert.equal(await text("#page-title"), "Dashboard");
+    assert.equal(await text("#status-text"), "Stopped");
+    assert.equal(await page("return document.getElementById('picker-empty').classList.contains('hidden');"), false);
+  });
+  await check("a provider can be added from its window before it has any model", async () => {
+    await tab("providers"); await click("#add-provider");
+    await page("const preset = document.getElementById('p-preset'); preset.value = 'ollama'; preset.dispatchEvent(new Event('change'));");
+    assert.equal(await page("return document.getElementById('p-label').value;"), "Ollama");
+    assert.equal(await page("return document.getElementById('p-auth').value;"), "none");
+    await page("document.getElementById('p-label').value = 'Scratch'; document.getElementById('p-save').click();");
+    await until("document.getElementById('provider-modal').classList.contains('hidden')", "the provider window to close");
+    const state = await page("return window.modelBridge.getState();");
+    assert.deepEqual([state.profiles.length, state.profiles[0].label, state.profiles[0].models.length], [1, "Scratch", 0]);
+    await page(`await window.modelBridge.deleteProfile(${JSON.stringify(state.profiles[0].id)});`);
+  });
+  await check("saves providers through the real IPC and never returns a key", async () => {
+    for (const profile of demo) await page(`await window.modelBridge.saveProfile(${JSON.stringify(profile)});`);
+    const state = await page("return window.modelBridge.getState();");
+    assert.equal(state.profiles.length, 5);
+    assert.equal(JSON.stringify(state).includes("demo-key-not-real"), false);
+    assert.equal(fs.readFileSync(path.join(dataDir, "profiles.json"), "utf8").includes("demo-key-not-real"), false);
+    assert.equal(state.profiles.find((profile) => profile.label === "OpenRouter").hasKey, true);
+  });
+  await check("refuses an alias that another provider already uses", async () => {
+    const message = await page(`try { await window.modelBridge.saveProfile(${JSON.stringify({ ...demo[1], label: "Clash", models: [model("qwen3-coder", "x")] })}); return ""; } catch (error) { return error.message; }`);
+    assert.match(message, /^The alias "qwen3-coder" is already used by Ollama/);
+  });
+  await page("location.reload();"); await wait(900);
+  await check("the window lists every provider and model after a reload", async () => {
+    assert.equal(await count(".provider-config-card"), 5);
+    assert.equal(await count(".mm-row"), 9);
+    assert.equal(await count("#picker-body tr"), 7);
+    assert.equal(await text("#models-badge"), "7");
+    assert.match(await text(".mm-group-title"), /^Ollama · 3\/4 enabled$/);
+  });
+  await check("the Start gateway button starts one gateway for all providers", async () => {
+    await click("#toggle-gateway");
+    await until("document.getElementById('status-text').textContent === 'Running'", "the gateway to start");
+    assert.match(await text("#status-sub"), /^7 models on 127\.0\.0\.1:4317$/);
+  });
+  const token = safeStorage.decryptString(Buffer.from(JSON.parse(fs.readFileSync(path.join(dataDir, "gateway-state.json"), "utf8")).encryptedToken, "base64"));
+  await check("the gateway lists models from several providers and hides disabled ones", async () => {
+    assert.deepEqual(await listedAliases(token), ["qwen3-coder", "deepseek-r1", "phi-mini", "devstral", "kimi-k2", "glm-4.6", "gemini-pro"]);
+  });
+  await check("requests stream through, fall back across providers, and report failures", async () => {
+    for (const alias of ["qwen3-coder", "deepseek-r1", "qwen3-coder"]) assert.equal((await messages(alias, token)).status, 200);
+    const fallback = await messages("devstral", token);
+    assert.equal(fallback.status, 200); assert.match(fallback.text, /"model":"qwen3-coder"/);
+    assert.equal((await messages("phi-mini", token)).status, 404);
+    assert.equal((await messages("qwen3-coder", token)).status, 200);
+    assert.equal((await messages("qwen3-coder", "wrong-key")).status, 401);
+  });
+  await check("the dashboard counts the requests the gateway served", async () => {
+    await tab("dashboard");
+    assert.deepEqual([await text("#stat-requests"), await text("#stat-errors"), await count("#recent-body tr")], ["6", "1", 6]);
+  });
+  await shot("dashboard");
+  await check("the Test button shows the model's answer", async () => {
+    await tab("models");
+    await click('.mm-row[data-alias="qwen3-coder"] [data-action=test]');
+    await until(`document.querySelector('.mm-row[data-alias="qwen3-coder"] .mm-result')`, "the test result");
+    assert.match(await text('.mm-row[data-alias="qwen3-coder"] .mm-result'), /^Answered in .+: ready$/);
+  });
+  await shot("models");
+  await check("a model can be edited in its window", async () => {
+    await click('.mm-row[data-alias="glm-4.6"] [data-action=edit]');
+    assert.deepEqual(await page("return ['model-modal-title', 'm-alias', 'm-fallbacks'].map((id) => { const el = document.getElementById(id); return el.value ?? el.textContent; });"), ["Edit model", "glm-4.6", "kimi-k2"]);
+    await page("document.getElementById('m-name').value = 'GLM 4.6 (Z.AI)';");
+    await shot("model-editor");
+    await click("#m-save");
+    await until("document.getElementById('model-modal').classList.contains('hidden')", "the model window to close");
+    const state = await page("return window.modelBridge.getState();");
+    assert.equal(state.profiles.find((profile) => profile.label === "OpenRouter").models[1].displayName, "GLM 4.6 (Z.AI)");
+    assert.equal(state.profiles.find((profile) => profile.label === "OpenRouter").hasKey, true);
+  });
+  await check("Discover models lists the provider's models and adds the selected ones", async () => {
+    await page(`${group("Ollama")}.querySelector('[data-action=discover]').click();`);
+    await until("document.querySelectorAll('.pick-row').length === 8", "the provider's model list");
+    assert.equal(await count(".pick-row.added"), 3);
+    await page("for (const row of document.querySelectorAll('.pick-row')) if (['gemma3:27b', 'codestral:22b'].includes(row.querySelector('span').textContent)) row.querySelector('input').click();");
+    assert.equal(await text("#m-pick-count"), "8 of 8 models · 2 selected");
+    await shot("discover-models");
+    await click("#m-pick-add");
+    await until("document.getElementById('model-modal').classList.contains('hidden')", "the model window to close");
+    assert.equal(await count(".mm-row"), 11);
+    assert.deepEqual((await listedAliases(token)).filter((alias) => /gemma|codestral/.test(alias)).sort(), ["codestral:22b", "gemma3:27b"]);
+  });
+  await check("a disabled provider can be switched on without restarting the gateway", async () => {
+    await page(`${group("Anthropic API")}.querySelector('[data-action=toggle-group]').click();`);
+    await until(`${group("Anthropic API")}.querySelector('[data-action=toggle-group]').textContent === 'Disable group'`, "the provider to switch on");
+    assert.equal((await listedAliases(token)).includes("claude-sonnet-api"), true);
+    await page(`${group("Anthropic API")}.querySelector('[data-action=toggle-group]').click();`);
+    await until(`${group("Anthropic API")}.querySelector('[data-action=toggle-group]').textContent === 'Enable group'`, "the provider to switch off");
+  });
+  await check("the search box filters the model list", async () => {
+    await page("const box = document.getElementById('global-search'); box.value = 'gemini'; box.dispatchEvent(new Event('input'));");
+    assert.equal(await count(".mm-row"), 1);
+    await page("const box = document.getElementById('global-search'); box.value = ''; box.dispatchEvent(new Event('input'));");
+    assert.equal(await count(".mm-row"), 11);
+  });
+  await tab("providers");
+  await shot("providers");
+  await check("a provider card saves a new base URL and keeps the stored key", async () => {
+    const card = "[...document.querySelectorAll('.provider-config-card')].find((item) => item.querySelector('.pc-name').textContent === 'OpenRouter')";
+    await page(`const card = ${card}; card.querySelector('input[type=url]').value = 'https://openrouter.ai/api/v1/chat/completions'; card.querySelector('[data-action=save]').click();`);
+    await until("document.getElementById('toast').textContent === 'Saved OpenRouter.'", "the provider to be saved");
+    const saved = (await page("return window.modelBridge.getState();")).profiles.find((profile) => profile.label === "OpenRouter");
+    assert.deepEqual([saved.upstreamBaseUrl, saved.hasKey, saved.models.length], ["https://openrouter.ai/api/v1/chat/completions", true, 2]);
+  });
+  await check("the Requests view shows the requests the gateway served", async () => {
+    await tab("requests");
+    assert.equal(await count("#log-body tr"), 6);
+    assert.match(await text("#log-body"), /Answered in place of devstral/);
+    assert.equal(await text("#request-count"), "6 requests");
+  });
+  await shot("requests");
+  await check("the export holds every listed model and the gateway key", async () => {
+    const target = path.join(dataDir, "export.json");
+    dialog.showSaveDialog = async () => ({ canceled: false, filePath: target });
+    await tab("desktop");
+    await click("#export-config"); await wait(700);
+    const config = JSON.parse(fs.readFileSync(target, "utf8"));
+    assert.deepEqual([config.inferenceProvider, config.inferenceCredentialKind, config.inferenceGatewayBaseUrl, config.inferenceGatewayAuthScheme], ["gateway", "static", "http://127.0.0.1:4317", "bearer"]);
+    assert.equal(config.inferenceGatewayApiKey, token);
+    assert.deepEqual([config.modelDiscoveryEnabled, config.toolSearchEnabled, config.inferenceGatewayAutoModeServerChecks], [false, false, false]);
+    assert.equal(config.inferenceModels.length, 9);
+    assert.deepEqual(config.inferenceModels[0], { name: "qwen3-coder", labelOverride: "Qwen3 Coder 30B (local)", behavesAs: "claude-sonnet-5" });
+    assert.deepEqual(config.inferenceModels.find((item) => item.name === "gemini-pro"), { name: "gemini-pro", labelOverride: "Gemini 3 Pro", behavesAs: "claude-opus-5-5", supports1m: true });
+    assert.equal(config.inferenceModels.find((item) => item.name === "deepseek-r1").maxEffort, "high");
+    assert.equal(config.inferenceModels.find((item) => item.name === "glm-4.6").labelOverride, "GLM 4.6 (Z.AI)");
+  });
+  await shot("claude-desktop");
+  await check("settings are saved and survive a reload", async () => {
+    await click("[data-setting=liveDiscovery]"); await wait(300);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(dataDir, "settings.json"), "utf8")).liveDiscovery, true);
+    await click("[data-setting=liveDiscovery]"); await wait(300);
+  });
+  await check("the Stop gateway button closes the port", async () => {
+    await click("#toggle-gateway");
+    await until("document.getElementById('status-text').textContent === 'Stopped'", "the gateway to stop");
+    await assert.rejects(fetch(`http://127.0.0.1:${GATEWAY}/health`));
+  });
+}
+
+app.whenReady().then(run).catch((error) => { failures.push("run"); console.error("E2E run crashed:", error); }).finally(() => {
+  fake.close();
+  console.log(failures.length ? `\n${failures.length} check(s) failed.` : "\nAll end-to-end checks passed.");
+  app.exit(failures.length ? 1 : 0);
+});

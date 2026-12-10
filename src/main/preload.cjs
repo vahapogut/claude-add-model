@@ -1,0 +1,37 @@
+const { contextBridge, ipcRenderer } = require("electron");
+
+const subscribe = (channel) => (listener) => {
+  const handler = (_event, payload) => listener(payload);
+  ipcRenderer.on(channel, handler);
+  return () => ipcRenderer.removeListener(channel, handler);
+};
+
+// Electron prefixes a rejected call with "Error invoking remote method …"; the window shows the message as is, so strip it.
+const call = async (channel, ...args) => {
+  try { return await ipcRenderer.invoke(channel, ...args); }
+  catch (error) { throw new Error(String((error && error.message) || error).replace(/^Error invoking remote method '[^']+': (?:\w*Error: )?/, "")); }
+};
+
+contextBridge.exposeInMainWorld("modelBridge", {
+  getState: () => call("app:state"),
+  getPresets: () => call("app:presets"),
+  discoverModels: (options) => call("provider:discover", options),
+  testRoute: (profileId, alias) => call("route:test", profileId, alias),
+  saveProfile: (profile) => call("profile:save", profile),
+  toggleProfile: (id, enabled) => call("profile:toggle", id, enabled),
+  deleteProfile: (id) => call("profile:delete", id),
+  startGateway: () => call("gateway:start"),
+  stopGateway: () => call("gateway:stop"),
+  exportConfig: () => call("config:export"),
+  configureClaudeCode: () => call("claude-code:configure"),
+  listLog: () => call("log:list"),
+  clearLog: () => call("log:clear"),
+  updateSettings: (patch) => call("settings:update", patch),
+  openDocs: () => call("app:open-docs"),
+  openClaudeCodeDocs: () => call("app:open-claude-code-docs"),
+  minimize: () => call("window:minimize"),
+  toggleMaximize: () => call("window:toggle-maximize"),
+  close: () => call("window:close"),
+  onLog: subscribe("log:entry"),
+  onStatus: subscribe("gateway:status")
+});

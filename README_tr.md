@@ -1,0 +1,234 @@
+# Claude Desktop Model Bridge
+
+<p align="center">
+  <strong>Kendi sağlayıcıların. Kendi modellerin. Claude Desktop ve Claude Code'da.</strong><br>
+  Claude'un model seçicilerini yerel ve barındırılan sağlayıcılara bağlayan Windows gateway uygulaması.
+</p>
+
+<p align="center">
+  <a href="#kurulum"><img src="https://img.shields.io/badge/Node.js-22%2B-339933?logo=nodedotjs&logoColor=white" alt="Node.js 22 veya üzeri"></a>
+  <img src="https://img.shields.io/badge/Platform-Windows-0078D4?logo=windows&logoColor=white" alt="Windows">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-2563eb" alt="Apache License 2.0"></a>
+</p>
+
+<p align="center"><a href="README.md">English</a> · <strong>Türkçe</strong></p>
+
+<p align="center">
+  <a href="#kurulum"><strong>Hızlı başlangıç</strong></a> ·
+  <a href="#hızlı-bağlantılar">Hızlı bağlantılar</a> ·
+  <a href="#ekran-görüntüleri">Ekran görüntüleri</a> ·
+  <a href="#kaynaklar">Kaynaklar</a> ·
+  <a href="https://github.com/vahapogut/claude-add-model/issues">Sorun bildir</a>
+</p>
+
+---
+
+Kendi sağlayıcılarını ve modellerini **Claude Desktop ve Claude Code model seçicilerinden** kullan. Model Bridge bilgisayarında bir gateway çalıştırır, Claude isteklerini sağlayıcının konuştuğu API biçimine çevirir ve her istemciyi desteklenen ayarlarıyla bağlar.
+
+Claude Desktop'ın resmi üçüncü taraf çıkarım ayarını ve Claude Code'un belgelenmiş Anthropic uyumlu gateway API'si ile model keşfini kullanır. İki istemci de yamalanmaz, yeniden paketlenmez veya değiştirilmez.
+
+Aynı işi Google Antigravity için yapan [antigravity-add-model](https://github.com/vahapogut/antigravity-add-model) projesinin kardeşidir.
+
+## Hızlı bağlantılar
+
+| Başla | Yapılandır ve bağlan | Yardım ve proje |
+| --- | --- | --- |
+| [Kurulum](#kurulum) | [Sağlayıcı ekle](#1-sağlayıcı-ekle) | [Çeviri sınırları](#çeviri-sınırları) |
+| [Ekran görüntüleri](#ekran-görüntüleri) | [Claude Desktop'ı bağla](#2-claude-desktopı-bağla) | [Güvenlik](#güvenlik) |
+| [Neler yapabilirsin](#neler-yapabilirsin) | [Claude Code'u bağla](#3-claude-codeu-bağla) | [Kaynaklar](#kaynaklar) |
+| [Hazır sağlayıcılar](#hazır-sağlayıcılar) | [Desktop Code seçicisi](#claude-desktoptaki-code-sekmesi) | [Sorun bildir](https://github.com/vahapogut/claude-add-model/issues) |
+
+![Sağlayıcıların modelleriyle model yöneticisi ve başarılı bir bağlantı testi](assets/models.png)
+
+## Neler yapabilirsin
+
+| | |
+|---|---|
+| **Tek gateway, bütün sağlayıcılar** | Tek bir gateway etkin olan bütün sağlayıcılara hizmet eder. Ollama, OpenRouter, Gemini ve diğerlerinin modelleri Claude Desktop ve Claude Code'da listelenebilir. |
+| **Model yönetimi** | Modelleri elle ekle ya da sağlayıcının listesini çekip istediklerini işaretle. Ara, düzenle, çoğalt, tek bir modeli ya da bütün sağlayıcıyı aç kapat, seçicide görünecek adı belirle. |
+| **Bağlantı testi** | **Test** düğmesi modele kısa bir istek gönderir ve yanıtı ya da sağlayıcının hatasını gösterir. |
+| **Model başına sınırlar** | Hangi Claude modeli gibi davranacağı, en yüksek efor düzeyi ve 1M bağlam seçeneğinin sunulup sunulmayacağı. |
+| **Yeniden deneme ve yedek model** | Ağ hataları, hız sınırları ve sunucu hataları yeniden denenir. Bir model yanıt vermeye başlamadan hata vermeyi sürdürürse, sırayla en çok üç yedek model denenir. Yedekler başka sağlayıcıdan olabilir. |
+| **İstek ayarları** | Her sağlayıcı için ek istek başlıkları, yanıt bekleme süresi ve yeniden deneme sayısı. |
+| **Pano ve istekler** | İstek, token, ortanca süre ve hata toplamları ile son 300 istek: sonuç, süre, token sayıları, yeniden denemeler ve yedek model kullanımı. Yalnızca bellekte tutulur. |
+| **Arka planda çalışma** | Gateway uygulamayla birlikte başlayabilir, sistem tepsisinde çalışmayı sürdürebilir ve Windows oturumu açıldığında açılabilir. |
+| **36 hazır ayar** | Barındırılan ve yerel sağlayıcılar için URL, biçim ve kimlik doğrulama dolu gelir. Üçü de düzenlenebilir. |
+| **Dört API biçimi** | Anthropic Messages, OpenAI Chat Completions, OpenAI Responses ve Google Gemini `generateContent`. |
+
+## Ekran görüntüleri
+
+Uygulama ekran görüntülerindeki veriler demodur. Bunları gerçek uygulamayı sahte sağlayıcılara karşı çalıştıran `npm run e2e` komutu üretir. Aşağıdaki Claude Desktop Code seçicisi gerçek kullanım görüntüsüdür.
+
+| Pano | Sağlayıcı bağlantıları |
+|---|---|
+| ![İstek ve token toplamları, gateway durumu ve Claude Desktop'ta listelenen modeller](assets/dashboard.png) | ![API anahtarı durumu ve temel URL ile sağlayıcı kartları](assets/providers.png) |
+
+| Sağlayıcıdan model ekleme | Model düzenleme |
+|---|---|
+| ![İki modelin seçili olduğu sağlayıcı model listesi](assets/discover-models.png) | ![Takma ad, davranış, efor düzeyi ve yedek modellerle model penceresi](assets/model-editor.png) |
+
+| İstekler | Claude Desktop kurulumu |
+|---|---|
+| ![Sonuç, süre ve token sayılarıyla istekler](assets/requests.png) | ![Üç kurulum adımı ve dışa aktarma seçenekleri](assets/claude-desktop.png) |
+
+**Claude Desktop Code model seçicisi**
+
+![Claude Desktop Code sekmesinde seçili DeepSeek V4.1 Flash gateway modeli](assets/claude-desktop-code-model-picker.png)
+
+## Nasıl çalışır
+
+```
+Claude Desktop: Sohbet + Code sekmesi ──Anthropic Messages──▶ Model Bridge gateway ──▶ sağlayıcın
+ (model seçicileri)                            127.0.0.1:4317           OpenAI / Gemini / Anthropic biçimi
+Claude Code CLI / IDE ──Anthropic Messages────────────────▶         ▲
+ (Diğer modeller)
+```
+
+1. Model Bridge'de sağlayıcıları ve modelleri eklersin. Her modele `qwen3-coder` gibi dahili bir rota takma adı verilir.
+2. Model Bridge, Claude Desktop'a bu bilgisayardaki gateway'i kullanmasını söyleyen bir yapılandırma dışa aktarır. Desktop rota kimliklerini doğruladığı için kararlı ve opak bir `claude-…` uyumluluk kimliği kullanır, sonra bunu dahili rotaya eşler.
+3. Claude Desktop dosyayı içe aktarır ve bu modelleri seçicisinde gösterir. Her istek gateway'e gider. Gateway isteği doğru sağlayıcıya doğru biçimde iletir ve yanıtı akış olarak geri gönderir.
+
+Claude Desktop'taki Code sekmesi, Desktop Sohbet ile aynı üçüncü taraf sağlayıcı yapılandırmasını kullanır. Desktop model kimliklerini doğruladığı için Model Bridge `claude-…` biçiminde kararlı uyumluluk kimlikleri dışa aktarır; seçicide modelin kendi adı görünür, istek gerçek sağlayıcı modeline gider. Ayrı çalışan Claude Code CLI ve IDE için uygulama desteklenen gateway ayarlarını kullanıcı `settings.json` dosyana yazar. CLI/IDE etkin modelleri başlangıçta `/v1/models` adresinden keşfeder ve kendine ait uyumlu model kimliklerini kullanır.
+
+## Kurulum
+
+Henüz yayımlanmış bir kurulum dosyası yok. Git ve Node.js 22 ya da daha yenisiyle kaynaktan çalıştır:
+
+```powershell
+git clone https://github.com/vahapogut/claude-add-model.git
+```
+
+```powershell
+cd claude-add-model
+```
+
+```powershell
+npm install
+```
+
+```powershell
+npm run dev
+```
+
+`npm run package:win` komutu `release/` klasörüne bir kurulum dosyası, `npm run package:portable` komutu taşınabilir bir çalıştırılabilir dosya üretir. İki derleme de henüz doğrulanmadı.
+
+## Kullanım
+
+### 1. Sağlayıcı ekle
+
+1. **Providers** sayfasını aç ve **Add provider** düğmesini seç. Bir hazır ayar seç ya da **Custom endpoint** olarak bırak.
+2. API biçimini ve URL'yi kontrol et, ardından sağlayıcının API anahtarını yapıştır.
+3. **Save and fetch models** düğmesini seç. İstediğin modelleri işaretle, ardından **Add selected** düğmesini seç. Bir modeli elle eklemek için **Models** sayfasındaki **Add model** düğmesini seç.
+4. Sağlayıcının yanıt verdiğini görmek için **Models** sayfasında bir modelde **Test** düğmesini seç.
+5. **Start gateway** düğmesini seç.
+
+Takma adlar bütün sağlayıcılar arasında benzersiz olmalıdır, çünkü Claude Desktop bir modeli takma adıyla tanır.
+
+### 2. Claude Desktop'ı bağla
+
+1. Model Bridge'de **Claude Desktop** sayfasını aç ve **Export configuration file** düğmesini seç.
+2. Claude Desktop'ta **Help**, ardından **Troubleshooting**, ardından **Enable Developer Mode** seçeneğini aç.
+3. **Developer**, ardından **Configure Third-Party Inference…** seçeneğini aç. **Import configuration…** seçeneğini seç, dışa aktarılan dosyayı göster, ardından **Apply Changes** ve **Relaunch now** seçeneklerini seç.
+
+Bu adımları yalnızca bir model eklediğinde, kaldırdığında ya da yeniden adlandırdığında tekrarla. Anahtar, URL, yeniden deneme ve yedek model değişiklikleri, yeni bir dışa aktarma ya da gateway'i yeniden başlatma gerekmeden hemen geçerli olur.
+
+Dışa aktarılan dosya şöyle görünür:
+
+```json
+{
+  "inferenceProvider": "gateway",
+  "inferenceCredentialKind": "static",
+  "inferenceGatewayBaseUrl": "http://127.0.0.1:4317",
+  "inferenceGatewayApiKey": "<bilgisayarında üretilir>",
+  "inferenceGatewayAuthScheme": "bearer",
+  "modelDiscoveryEnabled": false,
+  "toolSearchEnabled": false,
+  "inferenceGatewayAutoModeServerChecks": false,
+  "inferenceModels": [
+    { "name": "claude-7d12f58b6e24a193", "labelOverride": "Qwen3 Coder 30B (local)", "behavesAs": "claude-sonnet-5" },
+    { "name": "claude-a9c4136f0b1e7d32", "labelOverride": "Gemini 3 Pro", "behavesAs": "claude-opus-5-5", "supports1m": true }
+  ]
+}
+```
+
+### 3. Claude Code'u bağla
+
+#### Claude Desktop'taki Code sekmesi
+
+Yukarıdaki Claude Desktop kurulumu, Desktop içinden başlatılan Code oturumlarını da yapılandırır. Desktop üçüncü taraf inference sağlayıcı ayarlarını bu oturumlara aktarır. Code sekmesindeki model seçicisini açıp **More models** seçeneğine gir. **Let Claude Desktop read the model list from the gateway** kapalıysa model değişikliklerinden sonra yapılandırmayı yeniden dışa aktarıp içe aktar. Açıksa listeyi yenilemek için Desktop'ı yeniden başlat.
+
+#### Claude Code CLI ve IDE
+
+1. Gateway'i başlat. Model Bridge'de **Claude Code** sayfasını açıp **Configure CLI and IDE** düğmesini seç. Uygulama gateway URL'sini, yerel erişim anahtarını ve model keşif ayarlarını Claude Code kullanıcı ayar dosyana ekler (`%USERPROFILE%\.claude\settings.json`; `CLAUDE_CONFIG_DIR` tanımlıysa o klasör kullanılır).
+2. CLI veya IDE oturumunu yeniden başlat, `/model` komutunu aç ve **More models** seçeneğine gir. Etkin gateway modelleri listelenir; model ekleyince, kaldırınca veya adını değiştirince listeyi yenilemek için oturumu yeniden başlat.
+
+CLI/IDE bağlantısı Claude Code'un belgelenmiş gateway entegrasyonunu kullanır, tersine mühendislik yapmaz. Bu ayar Claude Desktop'taki Code sekmesine uygulanmaz. Gateway anahtarı Claude Code'un `settings.json` dosyasına düz metin olarak yazılır; dosyayı gizli tut. Yönetilen model izin listesi veya yerleşik seçenekleri değiştiren bir `modelPicker` ayarı CLI/IDE seçicisindeki modelleri etkileyebilir.
+
+## Güvenmeden önce bilmen gerekenler
+
+- **Claude abonelik modellerin aynı listede görünmez.** Üçüncü taraf modunda Claude Desktop yalnızca gateway'deki modellerle çalışır. Geri dönmek için Claude Desktop'ın giriş ekranında Claude.ai ile oturum açmayı seç.
+- **Claude Desktop içe aktarması gerçek bir Windows kurulumunda doğrulandı.** Dışa aktarılan yapılandırma başarıyla içe aktarıldı ve DeepSeek V4.1 Flash Code sekmesinin model seçicisinde göründü.
+- **Claude Code CLI/IDE bağlantısı henüz kurulu bir Claude Code sürümünde doğrulanmadı.** Belgelenmiş gateway ve keşif protokolünü kullanıyor; kalan kontrol, yapılandırılmış sağlayıcıyla gerçek bir oturum açmak.
+- **Claude Desktop'ın yanıt verebilmesi için gateway çalışıyor olmalıdır.** Her gün kullanıyorsan **Start the gateway when Model Bridge opens** ve **Keep running in the tray** seçeneklerini aç.
+- **Bir model, sağlayıcısının sunduğu kadar yeteneklidir.** Bir modeli listelemek ona araç kullanımı, görüntü girdisi, akıl yürütme ya da uzun bağlam penceresi kazandırmaz.
+
+## Çeviri sınırları
+
+- Yalnızca Anthropic'e özgü özelliklerin diğer biçimlerde karşılığı yoktur: istem önbelleği işaretleri, web araması gibi sunucu tarafı araçlar ve bazı medya blokları çıkarılır. Bunların değişmeden iletilmesi gerekiyorsa Anthropic Messages biçimini kullan.
+- Araç tanımlarını gerektikçe yükleme yalnızca Anthropic'in uç noktalarında çalışır. Bu yüzden dışa aktarma bunu kapatır ve bütün araç tanımları baştan gönderilir.
+- OpenAI biçimli ve Gemini sağlayıcılardan gelen akıl yürütme çıktısı, yalnızca Claude Desktop düşünme istediğinde düşünme olarak gösterilir.
+- İstek öncesi token sayımı Anthropic biçiminde kesin, diğerlerinde tahminidir. İstek sonrası sayılar, sağlayıcı bildirdiğinde sağlayıcıdan gelir.
+- Gemini düşünce imzaları bellekte tutulur. Gateway yeniden başlamadan önce başlamış bir araç çağrısı imzasını kaybeder.
+- Yedek model yalnızca ilk model yanıt vermeye başlamadan önce devreye girer. Yarıda kesilen bir akış yeniden başlatılmaz.
+
+## Hazır sağlayıcılar
+
+OpenAI, Anthropic, Google Gemini, OpenRouter, Cloudflare Workers AI, Together AI, Hugging Face Inference Providers, SambaNova, SiliconFlow, Novita AI, Alibaba Cloud Model Studio, DeepSeek, Moonshot / Kimi, Fireworks AI, Groq, Mistral, Codestral, Cerebras, NVIDIA NIM, MiniMax, OpenCode, OpenCode Zen, OpenCode Go, Z.AI, xAI, Ollama, LM Studio, llama.cpp, vLLM, LocalAI, TabbyAPI, Text Generation WebUI, LiteLLM, Aphrodite, Anthropic uyumlu herhangi bir uç nokta ve herhangi bir özel uç nokta.
+
+Hazır ayar bir başlangıç noktasıdır, izin listesi değildir. Dört biçimden birini konuşan her sunucu çalışır.
+
+## Güvenlik
+
+- Gateway yalnızca `127.0.0.1:4317` adresini dinler ve bilgisayarında üretilen anahtarı taşımayan istekleri reddeder.
+- Sağlayıcı API anahtarları ve gateway anahtarı, Electron `safeStorage` aracılığıyla Windows korumalı depolamasıyla şifrelenir. Kayıtlı bir anahtar pencereye hiçbir zaman gönderilmez.
+- Uzak sağlayıcılar HTTPS kullanmalıdır. Düz HTTP yalnızca Ollama gibi bilgisayarındaki sunucular için kabul edilir.
+- Ek istek başlıkları şifrelenmeden kaydedilir. Anahtarları API anahtarı alanında tut.
+- Dışa aktarılan dosya gateway anahtarını içerir. Gizli tut.
+- Claude Code CLI/IDE bağlantısı kurulduğunda kullanıcı ayar dosyası gateway anahtarını düz metin olarak içerir. Gizli tut.
+- Pencere uzak içerik yüklemez ve kendi ağ erişimi yoktur.
+
+## Geliştirme
+
+| Komut | Ne yapar |
+|---|---|
+| `npm run dev` | Derler ve uygulamayı açar. |
+| `npm run smoke` | Sahte sağlayıcılara karşı 17 gateway kontrolü çalıştırır: yönlendirme, çeviri, akış, yeniden deneme, yedek model ve hatalar. |
+| `npm run e2e` | Gerçek uygulamayı geçici bir veri klasörüyle açar, pencere üzerinden 19 kontrol çalıştırır ve `assets/` klasöründeki ekran görüntülerini yeniden üretir. Kayıtlı sağlayıcıların ve anahtarların okunmaz. |
+| `npm run icon` | `build/icon.png` dosyasını yeniden üretir. |
+
+```
+src/config.ts      ortak tipler ve varsayılanlar
+src/providers.ts   hazır sağlayıcı ayarları
+src/translate.ts   Anthropic Messages ile diğer biçimler arasında çeviri
+src/gateway.ts     yerel gateway: yönlendirme, yeniden deneme, yedek model, etkinlik
+src/main/          Electron ana süreci: depolama, sistem tepsisi, dışa aktarma
+src/renderer/      pencere
+```
+
+## Kaynaklar
+
+- [Claude Desktop gateway kurulumu](https://claude.com/docs/third-party/claude-desktop/gateway)
+- [Claude Desktop yapılandırma başvurusu](https://claude.com/docs/third-party/claude-desktop/configuration)
+- [Claude Desktop'ın Code oturumlarına aktardığı sağlayıcı ayarları](https://support.claude.com/en/articles/18466061-move-claude-code-cli-users)
+- [Claude Desktop model seçicisinin yapılandırması](https://support.claude.com/en/articles/18466097-plan-for-restricted-models-and-access-programs)
+- [Claude Code gateway uyumluluk kılavuzu](https://code.claude.com/docs/en/llm-gateway-protocol)
+- [Claude Code model yapılandırması](https://code.claude.com/docs/en/model-config)
+- [OpenAI Chat Completions API](https://platform.openai.com/docs/api-reference/chat/create)
+- [OpenAI Responses API](https://platform.openai.com/docs/api-reference/responses/create)
+- [Gemini içerik üretme API'si](https://ai.google.dev/api/generate-content)
+
+## Lisans
+
+Apache-2.0. [LICENSE](LICENSE) dosyasına bak.
+
+Bu bağımsız bir projedir. Anthropic ile bağlantılı değildir ve Anthropic tarafından onaylanmamıştır. Claude, Anthropic'in ticari markasıdır.
