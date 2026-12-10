@@ -6,13 +6,13 @@
 
 <p align="center">
   <strong>Используйте собственных провайдеров и модели в Claude Desktop и Claude Code CLI.</strong><br>
-  Приложение для Windows, которое подключает локальные и облачные модели через локальный шлюз.
+  Кроссплатформенное приложение для Windows, macOS и Linux, подключающее локальные и облачные модели через локальный шлюз.
 </p>
 
 <p align="center">
   <a href="https://github.com/vahapogut/claude-add-model/actions/workflows/ci.yml"><img src="https://github.com/vahapogut/claude-add-model/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="#установка"><img src="https://img.shields.io/badge/Node.js-22%2B-339933?logo=nodedotjs&logoColor=white" alt="Node.js 22 или новее"></a>
-  <img src="https://img.shields.io/badge/Platform-Windows-0078D4?logo=windows&logoColor=white" alt="Windows">
+  <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-4c1?logo=electron&logoColor=white" alt="Windows, macOS, Linux">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-2563eb" alt="Лицензия Apache 2.0"></a>
 </p>
 
@@ -39,7 +39,7 @@ Model Bridge запускает шлюз на вашем компьютере, �
 | Повторные попытки и резервные модели | Повторяет сетевые ошибки, ограничения частоты и ошибки сервера; до начала ответа может последовательно попробовать до трёх резервных моделей. |
 | Панель запросов | Показывает запросы, токены, длительность и ошибки; последние 300 запросов хранятся только в памяти. |
 | Предустановки провайдеров | 36 локальных и облачных вариантов. Поддерживаются Anthropic Messages, OpenAI Chat Completions, OpenAI Responses и Gemini `generateContent`. |
-| Работа в фоне | Шлюз запускается вместе с приложением, может оставаться в системном трее и стартовать при входе в Windows. |
+| Работа в фоне | Шлюз запускается вместе с приложением, может оставаться в системном трее и стартовать при входе в систему. |
 
 ## Скриншоты
 
@@ -89,17 +89,19 @@ Model Bridge запускает шлюз на вашем компьютере, �
 
 Готовый установщик пока не опубликован. Нужны Git и Node.js 22 или новее:
 
-```powershell
+```sh
 git clone https://github.com/vahapogut/claude-add-model.git
 cd claude-add-model
-npm install
+npm ci
 npm run dev
 ```
+
+**Платформы:** Windows x64, macOS Universal и Linux x64. CI собирает пакеты и хранит их 14 дней; сборка macOS не подписана и не нотариально заверена. Для безопасного хранения ключей в Linux нужен GNOME Keyring, KWallet или совместимый Secret Service. Сеансы Claude в macOS/Linux ещё не проверялись вручную. Подробнее: [инструкция по установке на английском](README.md#installation).
 
 ## Безопасность
 
 - Шлюз слушает только `127.0.0.1:4317` и требует локальный токен.
-- Ключи провайдеров и шлюза шифруются защищённым хранилищем Windows через Electron `safeStorage`.
+- Ключи провайдеров и шлюза шифруются системным защищённым хранилищем через Electron `safeStorage`. В Linux нужен GNOME Keyring, KWallet или совместимый Secret Service; небезопасный резервный режим отклоняется.
 - Удалённые провайдеры должны использовать HTTPS; HTTP разрешён только для локальных сервисов, например Ollama.
 - Экспортированный файл содержит токен шлюза. Не публикуйте его.
 

@@ -6,13 +6,13 @@
 
 <p align="center">
   <strong>Your providers. Your models. In Claude Desktop and Claude Code CLI.</strong><br>
-  A local Windows gateway that connects Claude's model pickers to hosted and local providers.
+  A local gateway for Windows, macOS, and Linux that connects Claude's model pickers to hosted and local providers.
 </p>
 
 <p align="center">
   <a href="https://github.com/vahapogut/claude-add-model/actions/workflows/ci.yml"><img src="https://github.com/vahapogut/claude-add-model/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="#installation"><img src="https://img.shields.io/badge/Node.js-22%2B-339933?logo=nodedotjs&logoColor=white" alt="Node.js 22 or newer"></a>
-  <img src="https://img.shields.io/badge/Platform-Windows-0078D4?logo=windows&logoColor=white" alt="Windows">
+  <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-4c1?logo=electron&logoColor=white" alt="Windows, macOS, and Linux">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-2563eb" alt="Apache License 2.0"></a>
 </p>
 
@@ -56,7 +56,7 @@ It is the sister project of [antigravity-add-model](https://github.com/vahapogut
 | **Retries and fallbacks** | Network errors, rate limits, and server errors are retried. If a model keeps failing before it starts answering, up to three fallback models are tried in order, across providers. |
 | **Request settings** | Extra request headers, response timeout, and retry count for each provider. |
 | **Dashboard and requests** | Totals for requests, tokens, median duration, and errors, plus the latest 300 requests with result, duration, token counts, retries, and fallbacks. Kept in memory only. |
-| **Runs in the background** | The gateway can start with the app, keep running in the tray, and open when you sign in to Windows. |
+| **Runs in the background** | The gateway can start with the app, keep running in the tray, and open when you sign in. |
 | **36 presets** | Hosted and local providers with the URL, format, and authentication filled in. All three stay editable. |
 | **Four API formats** | Anthropic Messages, OpenAI Chat Completions, OpenAI Responses, and Google Gemini `generateContent`. |
 
@@ -107,27 +107,29 @@ Claude Code CLI / IDE ──Anthropic Messages───────────�
 
 The Code tab in Claude Desktop uses the same third-party provider configuration as Desktop Chat: import the exported file, and its `inferenceModels` list supplies the available picker entries. Desktop rejects model IDs that do not look Anthropic-related, so Model Bridge exports stable opaque `claude-…` compatibility IDs and maps them to your real provider routes. For the separate Claude Code CLI and IDE, the app writes supported gateway settings to your user `settings.json`; the CLI/IDE uses a separate Claude Code-compatible ID and maps requests back to your configured routes.
 
-## Install
+## Installation
 
-There is no published installer yet. Run it from source with Git and Node.js 22 or newer:
+Model Bridge builds packages for Windows x64, macOS (universal for Intel and Apple Silicon), and Linux x64. The macOS build is unsigned and not notarized, so Gatekeeper may ask you to approve it on first launch; automatic launch may not work reliably until the app is signed and notarized. Linux needs a working Secret Service keyring such as GNOME Keyring or KWallet to save provider keys securely; Model Bridge refuses to save keys when Electron reports its insecure `basic_text` fallback. The `.deb` includes `libsecret-1-0`; AppImage users must install it and a keyring themselves.
 
-```powershell
+To run from source, install Git and Node.js 22 or newer, then run:
+
+```sh
 git clone https://github.com/vahapogut/claude-add-model.git
-```
-
-```powershell
 cd claude-add-model
-```
-
-```powershell
-npm install
-```
-
-```powershell
+npm ci
 npm run dev
 ```
 
-`npm run package:win` builds an installer into `release/`, and `npm run package:portable` builds a portable executable. Neither build has been verified yet.
+Build packages on the matching operating system:
+
+| Operating system | Command | Output |
+|---|---|---|
+| Windows x64 | `npm run package:win` | NSIS installer in `release/` |
+| Windows x64 | `npm run package:portable` | Portable `.exe` in `release/` |
+| macOS Intel + Apple Silicon | `npm run package:mac` | Universal `.dmg` and `.zip` in `release/` |
+| Linux x64 | `npm run package:linux` | `.AppImage` and Debian/Ubuntu `.deb` in `release/` |
+
+The [CI workflow](https://github.com/vahapogut/claude-add-model/actions/workflows/ci.yml) builds these packages and uploads them as artifacts for 14 days. There is no versioned GitHub Release yet. Claude Desktop and Claude Code were manually verified on Windows; the macOS and Linux builds still need client-session verification on those systems.
 
 ## Set up
 
@@ -176,7 +178,7 @@ The Claude Desktop setup above also configures Code sessions started in Desktop.
 
 #### Claude Code terminal and IDE
 
-1. Start the gateway, then open **Claude Code** in Model Bridge and select **Configure CLI and IDE**. The app merges the gateway URL, local access token, and model discovery settings into your Claude Code user settings file (`%USERPROFILE%\.claude\settings.json`, or the directory in `CLAUDE_CONFIG_DIR`).
+1. Start the gateway, then open **Claude Code** in Model Bridge and select **Configure CLI and IDE**. The app merges the gateway URL, local access token, and model discovery settings into `~/.claude/settings.json` (or the directory in `CLAUDE_CONFIG_DIR`, when set).
 2. Restart the terminal or IDE session. In a terminal, start Claude Code with `claude`, enter `/model`, and choose **More models**. Enabled gateway routes appear there; restart after adding, removing, or renaming a model to refresh the list.
 
 This is Claude Code's documented gateway integration, not reverse engineering. It applies to CLI and IDE sessions, not Claude Desktop's Code tab. The gateway token is stored as plain text in Claude Code's `settings.json` and should be kept private. An existing managed model allowlist or a `modelPicker` setting that replaces built-in options can affect which models appear.
@@ -186,6 +188,7 @@ This is Claude Code's documented gateway integration, not reverse engineering. I
 - **Your Claude subscription models are not listed alongside.** In third-party mode, Claude Desktop runs on the gateway's models only. To go back, choose the Claude.ai sign-in on Claude Desktop's login screen.
 - **Claude Desktop import was verified on a real Windows installation.** The exported configuration was imported successfully, and DeepSeek V4.1 Flash appeared in the Code tab's model picker.
 - **Claude Code CLI was verified on Windows with v2.1.216.** The gateway model appeared in `/model` and successfully answered a terminal prompt. The IDE extension setup has not been tested separately.
+- **macOS and Linux packages build in CI, but their Claude Desktop and Claude Code sessions have not yet been manually verified on those operating systems.**
 - **The gateway must be running** for Claude Desktop to answer. Turn on **Start the gateway when Model Bridge opens** and **Keep running in the tray** if you use it daily.
 - **A model is only as capable as its provider.** Listing a model does not give it tool use, image input, reasoning, or a long context window.
 
@@ -207,7 +210,7 @@ A preset is a starting point, not an allowlist. Any server that speaks one of th
 ## Security
 
 - The gateway listens on `127.0.0.1:4317` only and rejects requests without the key generated on your computer.
-- Provider API keys and the gateway key are encrypted with Windows protected storage through Electron `safeStorage`. The window never receives a saved key.
+- Provider API keys and the gateway key are encrypted at rest with the operating system's secure keychain through Electron `safeStorage`. On Linux, a GNOME Keyring, KWallet, or compatible Secret Service must be available; insecure fallback storage is rejected. Provider keys are sent to their configured endpoint only when its models are used, and the window never receives saved keys.
 - Remote providers must use HTTPS. Plain HTTP is accepted only for servers on your computer, such as Ollama.
 - Extra request headers are saved unencrypted, so keep keys in the API key field.
 - The exported file contains the gateway key. Keep it private.

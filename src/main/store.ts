@@ -4,6 +4,7 @@ import { isIP } from "node:net";
 import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { DEFAULT_SETTINGS, type ApiFormat, type AppSettings, type EffortLevel, type ModelRoute, type ProviderProfile, type ResolvedProfile, type UpstreamAuth } from "../config";
+import { secureStorageAvailable, secureStorageUnavailableMessage } from "./secure-storage";
 
 interface StoredProfile extends ProviderProfile { secretCiphertext?: string; }
 interface StoreData { version: 3; profiles: StoredProfile[]; }
@@ -59,7 +60,7 @@ export async function saveProfile(input: unknown): Promise<PublicProfile> {
   let secretCiphertext = auth === "none" ? undefined : existing?.secretCiphertext;
   const secret = typeof input.secret === "string" ? input.secret.trim() : "";
   if (secret && auth !== "none") {
-    if (!safeStorage.isEncryptionAvailable()) throw new Error("OS-protected key storage is unavailable. Set up the system keychain and restart the app.");
+    if (!secureStorageAvailable()) throw new Error(secureStorageUnavailableMessage());
     secretCiphertext = safeStorage.encryptString(secret).toString("base64");
   }
   if (auth !== "none" && !secretCiphertext) throw new Error("Enter an API key for this provider.");
@@ -110,7 +111,7 @@ function resolveProfile(saved: StoredProfile): ResolvedProfile {
   const { secretCiphertext, ...profile } = saved;
   if (saved.auth === "none") return { profile };
   if (!secretCiphertext) throw new Error("This profile has no saved API key. Edit the profile and add one.");
-  if (!safeStorage.isEncryptionAvailable()) throw new Error("OS-protected key storage is unavailable on this device.");
+  if (!secureStorageAvailable()) throw new Error(secureStorageUnavailableMessage());
   return { profile, secret: safeStorage.decryptString(Buffer.from(secretCiphertext, "base64")) };
 }
 

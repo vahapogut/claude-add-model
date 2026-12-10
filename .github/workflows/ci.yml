@@ -14,15 +14,61 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build:
-    name: Build on Windows
+  package-windows:
+    name: Windows installer
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
-      - run: npm ci --ignore-scripts
-      - run: npm run build
+      - run: npm ci
+      - run: npm run package:win
+      - run: npm run package:portable
+      - uses: actions/upload-artifact@v4
+        with:
+          name: model-bridge-windows
+          path: release/*
+          if-no-files-found: error
+          retention-days: 14
+
+  package-macos:
+    name: macOS universal build
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run package:mac
+      - uses: actions/upload-artifact@v4
+        with:
+          name: model-bridge-macos
+          path: release/*
+          if-no-files-found: error
+          retention-days: 14
+
+  package-linux:
+    name: Linux x64 packages
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: sudo apt-get update && sudo apt-get install -y libfuse2
+      - run: npm ci
+      - run: npm run package:linux
+      - uses: actions/upload-artifact@v4
+        with:
+          name: model-bridge-linux-x64
+          path: release/*
+          if-no-files-found: error
+          retention-days: 14

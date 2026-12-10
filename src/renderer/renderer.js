@@ -262,10 +262,10 @@ function renderRequests() {
 
 function renderSettings() {
   for (const input of document.querySelectorAll("[data-setting]")) input.checked = state.settings[input.dataset.setting] === true;
-  if (!state.launchAtLoginAvailable) { document.querySelector('[data-setting="launchAtLogin"]').disabled = true; $("login-hint").textContent = "Available once Model Bridge is installed with the setup program."; }
+  if (!state.launchAtLoginAvailable) { document.querySelector('[data-setting="launchAtLogin"]').disabled = true; $("login-hint").textContent = "Available in installed builds."; }
   $("storage-dot").className = `dot ${state.keyStorageAvailable ? "on" : "bad"}`;
   $("storage-state").textContent = state.keyStorageAvailable ? "Protected" : "Unavailable";
-  $("storage-copy").textContent = state.keyStorageAvailable ? "API keys are encrypted by Windows and never leave this computer." : "API keys cannot be saved until protected storage is available.";
+  $("storage-copy").textContent = state.keyStorageAvailable ? "Saved API keys are protected by your system keychain and sent to their configured provider only when needed." : "API keys cannot be saved until secure system key storage is available.";
   $("storage-warning").classList.toggle("hidden", state.keyStorageAvailable);
 }
 
@@ -288,7 +288,7 @@ function syncKeyField() {
   $("p-key-state").textContent = noAuth ? "not required" : existing?.hasKey ? "✓ configured" : "";
   $("p-key-state").classList.toggle("ok", Boolean(existing?.hasKey) && !noAuth);
   $("p-secret").placeholder = noAuth ? "No API key required" : existing?.hasKey ? "Configured — leave empty to keep" : "Enter provider API key";
-  $("p-key-hint").textContent = noAuth ? "This provider does not need an API key." : "Encrypted with Windows protected storage.";
+  $("p-key-hint").textContent = noAuth ? "This provider does not need an API key." : "Encrypted with your operating system's secure keychain.";
 }
 function applyPreset() {
   const preset = state.presets.find((item) => item.id === $("p-preset").value); if (!preset) return;

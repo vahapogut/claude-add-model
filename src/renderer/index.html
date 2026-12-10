@@ -169,7 +169,7 @@
     <section class="section" id="sec-providers">
       <div class="form-section">
         <div class="section-head">
-          <div><h3>Provider connections</h3><p>API keys are encrypted with Windows protected storage and never leave this computer.</p></div>
+          <div><h3>Provider connections</h3><p>Saved API keys use your operating system's secure keychain and are sent only to their configured providers when needed.</p></div>
           <button class="btn btn-primary" id="add-provider" type="button">Add provider</button>
         </div>
         <div class="notice hidden" id="storage-warning">Protected storage is unavailable, so API keys cannot be saved. Set up the system keychain, then restart Model Bridge.</div>
@@ -249,7 +249,7 @@
         <div class="section-head"><div><h3>Keeping the gateway available</h3><p>Claude Desktop can only answer while the gateway runs.</p></div></div>
         <label class="setting"><span class="switch"><input type="checkbox" data-setting="autoStartGateway" /><span class="switch-track"></span></span><span class="setting-copy"><b>Start the gateway when Model Bridge opens</b></span></label>
         <label class="setting"><span class="switch"><input type="checkbox" data-setting="minimizeToTray" /><span class="switch-track"></span></span><span class="setting-copy"><b>Keep running in the tray when the window is closed</b><small>Applies while the gateway is running. Quit from the tray icon.</small></span></label>
-        <label class="setting"><span class="switch"><input type="checkbox" data-setting="launchAtLogin" /><span class="switch-track"></span></span><span class="setting-copy"><b>Open Model Bridge when you sign in to Windows</b><small id="login-hint">It opens in the tray.</small></span></label>
+        <label class="setting"><span class="switch"><input type="checkbox" data-setting="launchAtLogin" /><span class="switch-track"></span></span><span class="setting-copy"><b>Open Model Bridge when you sign in</b><small id="login-hint">It opens in the tray.</small></span></label>
       </div>
       <div class="config-row">
         <div class="info-card">

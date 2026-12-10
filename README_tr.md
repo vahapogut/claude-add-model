@@ -6,13 +6,13 @@
 
 <p align="center">
   <strong>Kendi sağlayıcıların. Kendi modellerin. Claude Desktop ve Claude Code terminalinde.</strong><br>
-  Claude'un model seçicilerini yerel ve barındırılan sağlayıcılara bağlayan Windows gateway uygulaması.
+  Claude'un model seçicilerini yerel ve barındırılan sağlayıcılara bağlayan çok platformlu gateway uygulaması.
 </p>
 
 <p align="center">
   <a href="https://github.com/vahapogut/claude-add-model/actions/workflows/ci.yml"><img src="https://github.com/vahapogut/claude-add-model/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="#kurulum"><img src="https://img.shields.io/badge/Node.js-22%2B-339933?logo=nodedotjs&logoColor=white" alt="Node.js 22 veya üzeri"></a>
-  <img src="https://img.shields.io/badge/Platform-Windows-0078D4?logo=windows&logoColor=white" alt="Windows">
+  <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-4c1?logo=electron&logoColor=white" alt="Windows, macOS ve Linux">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-2563eb" alt="Apache License 2.0"></a>
 </p>
 
@@ -56,7 +56,7 @@ Aynı işi Google Antigravity için yapan [antigravity-add-model](https://github
 | **Yeniden deneme ve yedek model** | Ağ hataları, hız sınırları ve sunucu hataları yeniden denenir. Bir model yanıt vermeye başlamadan hata vermeyi sürdürürse, sırayla en çok üç yedek model denenir. Yedekler başka sağlayıcıdan olabilir. |
 | **İstek ayarları** | Her sağlayıcı için ek istek başlıkları, yanıt bekleme süresi ve yeniden deneme sayısı. |
 | **Pano ve istekler** | İstek, token, ortanca süre ve hata toplamları ile son 300 istek: sonuç, süre, token sayıları, yeniden denemeler ve yedek model kullanımı. Yalnızca bellekte tutulur. |
-| **Arka planda çalışma** | Gateway uygulamayla birlikte başlayabilir, sistem tepsisinde çalışmayı sürdürebilir ve Windows oturumu açıldığında açılabilir. |
+| **Arka planda çalışma** | Gateway uygulamayla birlikte başlayabilir, sistem tepsisinde çalışmayı sürdürebilir ve oturum açıldığında açılabilir. |
 | **36 hazır ayar** | Barındırılan ve yerel sağlayıcılar için URL, biçim ve kimlik doğrulama dolu gelir. Üçü de düzenlenebilir. |
 | **Dört API biçimi** | Anthropic Messages, OpenAI Chat Completions, OpenAI Responses ve Google Gemini `generateContent`. |
 
@@ -109,25 +109,27 @@ Claude Desktop'taki Code sekmesi, Desktop Sohbet ile aynı üçüncü taraf sağ
 
 ## Kurulum
 
-Henüz yayımlanmış bir kurulum dosyası yok. Git ve Node.js 22 ya da daha yenisiyle kaynaktan çalıştır:
+Model Bridge; Windows x64, macOS (Intel ve Apple Silicon için evrensel paket) ve Linux x64 için paket üretir. macOS paketi imzalanmamış ve noter onayından geçmemiştir; ilk açılışta Gatekeeper onayı gerekebilir ve uygulama imzalanıp noter onayından geçene kadar otomatik açılış güvenilir çalışmayabilir. Linux'ta API anahtarlarını güvenli kaydetmek için GNOME Keyring, KWallet veya uyumlu bir Secret Service çalışmalıdır. Electron güvensiz `basic_text` yedeklemesini bildirirse Model Bridge anahtar kaydetmeyi reddeder. `.deb`, `libsecret-1-0` bağımlılığını içerir; AppImage için bu kütüphaneyi ve bir keyring'i ayrıca kur.
 
-```powershell
+Kaynak koddan çalıştırmak için Git ve Node.js 22 veya üzeri gerekir:
+
+```sh
 git clone https://github.com/vahapogut/claude-add-model.git
-```
-
-```powershell
 cd claude-add-model
-```
-
-```powershell
-npm install
-```
-
-```powershell
+npm ci
 npm run dev
 ```
 
-`npm run package:win` komutu `release/` klasörüne bir kurulum dosyası, `npm run package:portable` komutu taşınabilir bir çalıştırılabilir dosya üretir. İki derleme de henüz doğrulanmadı.
+Paketleri hedef işletim sisteminde oluştur:
+
+| İşletim sistemi | Komut | Çıktı |
+|---|---|---|
+| Windows x64 | `npm run package:win` | `release/` klasöründe NSIS kurulum dosyası |
+| Windows x64 | `npm run package:portable` | `release/` klasöründe taşınabilir `.exe` |
+| macOS Intel + Apple Silicon | `npm run package:mac` | `release/` klasöründe evrensel `.dmg` ve `.zip` |
+| Linux x64 | `npm run package:linux` | `release/` klasöründe `.AppImage` ve Debian/Ubuntu `.deb` |
+
+[CI iş akışı](https://github.com/vahapogut/claude-add-model/actions/workflows/ci.yml) bu paketleri üretip 14 gün süreyle artifact olarak saklar. Henüz sürümlü GitHub Release yok. Claude Desktop ve Claude Code Windows'ta elle doğrulandı; macOS ve Linux'taki Claude oturumlarının bu sistemlerde ayrıca doğrulanması gerekiyor.
 
 ## Kullanım
 
@@ -176,7 +178,7 @@ Yukarıdaki Claude Desktop kurulumu, Desktop içinden başlatılan Code oturumla
 
 #### Claude Code terminali ve IDE
 
-1. Gateway'i başlat. Model Bridge'de **Claude Code** sayfasını açıp **Configure CLI and IDE** düğmesini seç. Uygulama gateway URL'sini, yerel erişim anahtarını ve model keşif ayarlarını Claude Code kullanıcı ayar dosyana ekler (`%USERPROFILE%\.claude\settings.json`; `CLAUDE_CONFIG_DIR` tanımlıysa o klasör kullanılır).
+1. Gateway'i başlat. Model Bridge'de **Claude Code** sayfasını açıp **Configure CLI and IDE** düğmesini seç. Uygulama gateway URL'sini, yerel erişim anahtarını ve model keşif ayarlarını `~/.claude/settings.json` dosyasına yazar; `CLAUDE_CONFIG_DIR` tanımlıysa o klasörü kullanır.
 2. Terminal veya IDE oturumunu yeniden başlat. Terminalde `claude` komutunu çalıştır, ardından `/model` yazıp **More models** seçeneğini seç. Etkin gateway modelleri listelenir; model ekleyince, kaldırınca veya adını değiştirince listeyi yenilemek için oturumu yeniden başlat.
 
 CLI/IDE bağlantısı Claude Code'un belgelenmiş gateway entegrasyonunu kullanır, tersine mühendislik yapmaz. Bu ayar Claude Desktop'taki Code sekmesine uygulanmaz. Gateway anahtarı Claude Code'un `settings.json` dosyasına düz metin olarak yazılır; dosyayı gizli tut. Yönetilen model izin listesi veya yerleşik seçenekleri değiştiren bir `modelPicker` ayarı CLI/IDE seçicisindeki modelleri etkileyebilir.
@@ -186,6 +188,7 @@ CLI/IDE bağlantısı Claude Code'un belgelenmiş gateway entegrasyonunu kullan�
 - **Claude abonelik modellerin aynı listede görünmez.** Üçüncü taraf modunda Claude Desktop yalnızca gateway'deki modellerle çalışır. Geri dönmek için Claude Desktop'ın giriş ekranında Claude.ai ile oturum açmayı seç.
 - **Claude Desktop içe aktarması gerçek bir Windows kurulumunda doğrulandı.** Dışa aktarılan yapılandırma başarıyla içe aktarıldı ve DeepSeek V4.1 Flash Code sekmesinin model seçicisinde göründü.
 - **Claude Code CLI, Windows'ta v2.1.216 ile test edildi.** Gateway modeli `/model` listesinde göründü ve terminal isteğine başarıyla yanıt verdi. IDE uzantısı ayrıca test edilmedi.
+- **macOS ve Linux paketleri CI'da oluşturuluyor; ancak Claude Desktop ve Claude Code oturumları bu işletim sistemlerinde henüz elle doğrulanmadı.**
 - **Claude Desktop'ın yanıt verebilmesi için gateway çalışıyor olmalıdır.** Her gün kullanıyorsan **Start the gateway when Model Bridge opens** ve **Keep running in the tray** seçeneklerini aç.
 - **Bir model, sağlayıcısının sunduğu kadar yeteneklidir.** Bir modeli listelemek ona araç kullanımı, görüntü girdisi, akıl yürütme ya da uzun bağlam penceresi kazandırmaz.
 
@@ -207,7 +210,7 @@ Hazır ayar bir başlangıç noktasıdır, izin listesi değildir. Dört biçimd
 ## Güvenlik
 
 - Gateway yalnızca `127.0.0.1:4317` adresini dinler ve bilgisayarında üretilen anahtarı taşımayan istekleri reddeder.
-- Sağlayıcı API anahtarları ve gateway anahtarı, Electron `safeStorage` aracılığıyla Windows korumalı depolamasıyla şifrelenir. Kayıtlı bir anahtar pencereye hiçbir zaman gönderilmez.
+- Sağlayıcı API anahtarları ve gateway anahtarı, Electron `safeStorage` ile işletim sisteminin güvenli anahtarlığında şifrelenir. Linux'ta GNOME Keyring, KWallet veya uyumlu bir Secret Service gerekir; güvensiz yedek depolama reddedilir. Sağlayıcı anahtarları yalnızca ilgili modeller kullanıldığında tanımlı uç noktaya gönderilir; kayıtlı anahtarlar pencereye aktarılmaz.
 - Uzak sağlayıcılar HTTPS kullanmalıdır. Düz HTTP yalnızca Ollama gibi bilgisayarındaki sunucular için kabul edilir.
 - Ek istek başlıkları şifrelenmeden kaydedilir. Anahtarları API anahtarı alanında tut.
 - Dışa aktarılan dosya gateway anahtarını içerir. Gizli tut.

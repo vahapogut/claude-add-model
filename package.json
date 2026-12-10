@@ -25,7 +25,9 @@
     "e2e": "npm run build && electron scripts/e2e.cjs",
     "icon": "node scripts/make-icon.mjs",
     "package:win": "npm run build && electron-builder --win nsis",
-    "package:portable": "npm run build && electron-builder --win portable"
+    "package:portable": "npm run build && electron-builder --win portable",
+    "package:mac": "npm run build && electron-builder --mac dmg zip --universal",
+    "package:linux": "npm run build && electron-builder --linux AppImage deb --x64"
   },
   "devDependencies": {
     "@types/node": "^22.19.0",
@@ -55,6 +57,27 @@
         "nsis"
       ],
       "artifactName": "Model-Bridge-Setup-${version}.${ext}"
+    },
+    "mac": {
+      "category": "public.app-category.developer-tools",
+      "identity": null,
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "artifactName": "Model-Bridge-${version}-${arch}.${ext}"
+    },
+    "linux": {
+      "category": "Development",
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "depends": [
+        "default",
+        "libsecret-1-0"
+      ],
+      "artifactName": "Model-Bridge-${version}-${arch}.${ext}"
     },
     "nsis": {
       "oneClick": false,

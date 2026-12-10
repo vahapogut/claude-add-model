@@ -6,13 +6,13 @@
 
 <p align="center">
   <strong>使用你自己的服务商和模型，在 Claude Desktop 与 Claude Code CLI 中工作。</strong><br>
-  通过本地网关连接云端和本地 AI 模型的 Windows 应用。
+  适用于 Windows、macOS 和 Linux 的跨平台应用，通过本地网关连接云端和本地 AI 模型。
 </p>
 
 <p align="center">
   <a href="https://github.com/vahapogut/claude-add-model/actions/workflows/ci.yml"><img src="https://github.com/vahapogut/claude-add-model/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="#安装"><img src="https://img.shields.io/badge/Node.js-22%2B-339933?logo=nodedotjs&logoColor=white" alt="Node.js 22 或更高版本"></a>
-  <img src="https://img.shields.io/badge/Platform-Windows-0078D4?logo=windows&logoColor=white" alt="Windows">
+  <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-4c1?logo=electron&logoColor=white" alt="Windows, macOS, Linux">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-2563eb" alt="Apache 2.0 许可证"></a>
 </p>
 
@@ -39,7 +39,7 @@ Model Bridge 在本机运行网关，将 Claude 请求转换为服务商使用�
 | 重试与备用模型 | 网络、限流和服务器错误可重试；主模型开始回答前失败时，可按顺序尝试最多三个备用模型。 |
 | 仪表板 | 查看请求、token、耗时和错误；最近 300 条请求仅保存在内存中。 |
 | 提供商预设 | 36 个云端和本地预设，支持 Anthropic Messages、OpenAI Chat Completions、OpenAI Responses 和 Gemini `generateContent`。 |
-| 后台运行 | 网关可随应用启动、留在系统托盘中，并在 Windows 登录时启动。 |
+| 后台运行 | 网关可随应用启动、留在系统托盘中，并在用户登录时启动。 |
 
 ## 截图
 
@@ -89,17 +89,19 @@ Claude Desktop 配置已在真实 Windows 安装中验证。Claude Code CLI 已�
 
 目前尚未发布安装程序。需要 Git 和 Node.js 22 或更高版本：
 
-```powershell
+```sh
 git clone https://github.com/vahapogut/claude-add-model.git
 cd claude-add-model
-npm install
+npm ci
 npm run dev
 ```
+
+**支持平台：** Windows x64、macOS Universal 和 Linux x64。CI 会构建安装包并保留 14 天；macOS 安装包尚未签名或公证。Linux 需要 GNOME Keyring、KWallet 或兼容的 Secret Service 才能安全保存密钥。macOS/Linux 上的 Claude 实际会话尚未手动验证。详见[英文安装说明](README.md#installation)。
 
 ## 安全
 
 - 网关只监听 `127.0.0.1:4317`，并要求本机生成的访问令牌。
-- 服务商密钥和网关密钥通过 Electron `safeStorage` 使用 Windows 保护存储加密。
+- 服务商密钥和网关密钥通过 Electron `safeStorage` 使用操作系统的安全密钥库加密。Linux 需要 GNOME Keyring、KWallet 或兼容的 Secret Service；不安全的后备存储会被拒绝。
 - 远程服务商必须使用 HTTPS；本机 Ollama 等服务可使用 HTTP。
 - 导出的配置包含网关密钥。不要公开分享。
 

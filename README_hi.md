@@ -6,13 +6,13 @@
 
 <p align="center">
   <strong>Claude Desktop और Claude Code CLI में अपने प्रदाता और मॉडल इस्तेमाल करें।</strong><br>
-  स्थानीय गेटवे के ज़रिए स्थानीय और क्लाउड AI मॉडल जोड़ने वाला Windows ऐप।
+  Windows, macOS और Linux के लिए क्रॉस-प्लेटफ़ॉर्म ऐप, जो स्थानीय गेटवे से स्थानीय और क्लाउड AI मॉडल जोड़ता है।
 </p>
 
 <p align="center">
   <a href="https://github.com/vahapogut/claude-add-model/actions/workflows/ci.yml"><img src="https://github.com/vahapogut/claude-add-model/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="#इंस्टॉल"><img src="https://img.shields.io/badge/Node.js-22%2B-339933?logo=nodedotjs&logoColor=white" alt="Node.js 22 या नया"></a>
-  <img src="https://img.shields.io/badge/Platform-Windows-0078D4?logo=windows&logoColor=white" alt="Windows">
+  <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-4c1?logo=electron&logoColor=white" alt="Windows, macOS, Linux">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-2563eb" alt="Apache 2.0 लाइसेंस"></a>
 </p>
 
@@ -39,7 +39,7 @@ Model Bridge आपके कंप्यूटर पर गेटवे चल
 | retry और fallback | नेटवर्क, rate-limit और server त्रुटियों पर retry; उत्तर शुरू होने से पहले अधिकतम तीन fallback मॉडल आज़माए जा सकते हैं। |
 | अनुरोध डैशबोर्ड | अनुरोध, token, अवधि और त्रुटियाँ दिखाता है; हाल के 300 अनुरोध केवल memory में रहते हैं। |
 | प्रदाता presets | 36 cloud और local विकल्प। Anthropic Messages, OpenAI Chat Completions, OpenAI Responses और Gemini `generateContent` समर्थित हैं। |
-| background में चलना | गेटवे ऐप के साथ शुरू हो सकता है, system tray में चल सकता है और Windows sign-in पर खुल सकता है। |
+| background में चलना | गेटवे ऐप के साथ शुरू हो सकता है, system tray में चल सकता है और sign-in पर खुल सकता है। |
 
 ## स्क्रीनशॉट
 
@@ -89,17 +89,19 @@ Claude Desktop configuration को वास्तविक Windows installatio
 
 अभी installer प्रकाशित नहीं हुआ है। Git और Node.js 22 या नया चाहिए:
 
-```powershell
+```sh
 git clone https://github.com/vahapogut/claude-add-model.git
 cd claude-add-model
-npm install
+npm ci
 npm run dev
 ```
+
+**प्लेटफ़ॉर्म:** Windows x64, macOS Universal और Linux x64। CI पैकेज बनाता है और उन्हें 14 दिनों तक रखता है; macOS बिल्ड unsigned और notarized नहीं है। Linux में keys सुरक्षित रखने के लिए GNOME Keyring, KWallet या compatible Secret Service चाहिए। macOS/Linux पर Claude sessions अभी manually verify नहीं हुए हैं। [अंग्रेज़ी में इंस्टॉल विवरण](README.md#installation) देखें।
 
 ## सुरक्षा
 
 - गेटवे केवल `127.0.0.1:4317` पर सुनता है और local token माँगता है।
-- प्रदाता और गेटवे keys Electron `safeStorage` से Windows protected storage में encrypt होती हैं।
+- प्रदाता और गेटवे keys Electron `safeStorage` से operating system के सुरक्षित keychain में encrypt होती हैं। Linux में GNOME Keyring, KWallet या compatible Secret Service ज़रूरी है; असुरक्षित fallback स्वीकार नहीं होता।
 - Remote providers को HTTPS चाहिए; HTTP केवल Ollama जैसी local सेवाओं के लिए है।
 - Export की गई फ़ाइल में gateway token होता है। इसे सार्वजनिक न करें।
 

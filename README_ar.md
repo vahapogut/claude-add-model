@@ -6,13 +6,13 @@
 
 <p align="center">
   <strong>استخدم مزوّديك ونماذجك في Claude Desktop وClaude Code CLI.</strong><br>
-  تطبيق Windows يربط النماذج المحلية والسحابية عبر بوابة محلية.
+  تطبيق متعدد المنصات لـ Windows وmacOS وLinux يربط النماذج المحلية والسحابية عبر بوابة محلية.
 </p>
 
 <p align="center">
   <a href="https://github.com/vahapogut/claude-add-model/actions/workflows/ci.yml"><img src="https://github.com/vahapogut/claude-add-model/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="#التثبيت"><img src="https://img.shields.io/badge/Node.js-22%2B-339933?logo=nodedotjs&logoColor=white" alt="Node.js 22 أو أحدث"></a>
-  <img src="https://img.shields.io/badge/Platform-Windows-0078D4?logo=windows&logoColor=white" alt="Windows">
+  <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-4c1?logo=electron&logoColor=white" alt="Windows, macOS, Linux">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-2563eb" alt="ترخيص Apache 2.0"></a>
 </p>
 
@@ -39,7 +39,7 @@
 | إعادة المحاولة والبدائل | يعيد المحاولة عند أخطاء الشبكة وتحديد المعدل والخادم؛ ويمكن تجربة ما يصل إلى ثلاثة نماذج بديلة قبل بدء الرد. |
 | لوحة الطلبات | تعرض الطلبات والرموز والمدة والأخطاء؛ وتُحفظ آخر 300 طلب في الذاكرة فقط. |
 | إعدادات مزوّد جاهزة | 36 خيارًا محليًا ومستضافًا. تدعم Anthropic Messages وOpenAI Chat Completions وOpenAI Responses وGemini `generateContent`. |
-| العمل في الخلفية | يمكن تشغيل البوابة مع التطبيق وإبقاؤها في شريط النظام وتشغيلها عند تسجيل الدخول إلى Windows. |
+| العمل في الخلفية | يمكن تشغيل البوابة مع التطبيق وإبقاؤها في شريط النظام وتشغيلها عند تسجيل الدخول. |
 
 ## لقطات الشاشة
 
@@ -89,17 +89,19 @@
 
 لم يُنشر مُثبّت بعد. تحتاج إلى Git وNode.js 22 أو أحدث:
 
-```powershell
+```sh
 git clone https://github.com/vahapogut/claude-add-model.git
 cd claude-add-model
-npm install
+npm ci
 npm run dev
 ```
+
+**المنصات:** Windows x64 وmacOS Universal وLinux x64. تُبنى الحزم في CI وتظل متاحة 14 يومًا؛ حزمة macOS غير موقعة وغير موثقة من Apple. يتطلب Linux وجود GNOME Keyring أو KWallet أو Secret Service متوافقًا لحفظ المفاتيح بأمان. لم يتم التحقق يدويًا من جلسات Claude على macOS/Linux بعد. راجع [تفاصيل التثبيت بالإنجليزية](README.md#installation).
 
 ## الأمان
 
 - تستمع البوابة على `127.0.0.1:4317` فقط وتتطلب رمزًا محليًا.
-- تُشفّر مفاتيح المزوّد والبوابة باستخدام مخزن Windows المحمي عبر Electron `safeStorage`.
+- تُشفّر مفاتيح المزوّد والبوابة عبر Electron `safeStorage` باستخدام مخزن النظام الآمن. يتطلب Linux وجود GNOME Keyring أو KWallet أو Secret Service متوافق؛ ويُرفض التخزين الاحتياطي غير الآمن.
 - يجب أن تستخدم المزوّدات البعيدة HTTPS؛ ويُقبل HTTP للخدمات المحلية مثل Ollama فقط.
 - يحتوي الملف المُصدّر على رمز البوابة. لا تنشره.
 

@@ -5,6 +5,7 @@ import { dirname, isAbsolute, join } from "node:path";
 import { APP_VERSION, DEFAULT_SETTINGS, type AppSettings, type RequestLogEntry, type ResolvedProfile } from "../config";
 import { desktopGatewayModelId, discoverProviderModels, listCandidates, probeRoute, startGateway, type GatewayHandle } from "../gateway";
 import { deleteProfile, getProfileWithSecret, publicProfile, readSettings, readStore, resolveEnabledProfiles, saveProfile, setProfileEnabled, writeSettings } from "./store";
+import { secureStorageAvailable, secureStorageUnavailableMessage } from "./secure-storage";
 import { PROVIDERS } from "../providers";
 
 const GATEWAY_PORT = 4317;
@@ -26,7 +27,7 @@ let gatewayError = "";
 let isQuitting = false;
 let icon: NativeImage | null = null;
 
-app.setAppUserModelId("com.desktopmodelbridge.app");
+if (process.platform === "win32") app.setAppUserModelId("com.desktopmodelbridge.app");
 
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
@@ -42,8 +43,9 @@ async function boot(): Promise<void> {
   settings = await readSettings();
   registerIpc();
   createTray();
-  createWindow(!process.argv.includes("--hidden"));
-  applyLoginItem();
+  const startedAtLogin = process.platform === "darwin" && app.getLoginItemSettings().wasOpenedAtLogin;
+  createWindow(!process.argv.includes("--hidden") && !startedAtLogin);
+  try { await applyLoginItem(); } catch (error) { console.error("Could not update the sign-in launch setting:", error); }
   app.on("activate", showWindow);
   if (!settings.autoStartGateway) return;
   try { if (listCandidates(await resolveEnabledProfiles()).length) await startGatewayNow(); }
@@ -125,8 +127,50 @@ function pushLog(entry: RequestLogEntry): void {
   mainWindow?.webContents.send("log:entry", entry);
 }
 
-function applyLoginItem(): void {
-  if (app.isPackaged) app.setLoginItemSettings({ openAtLogin: settings.launchAtLogin, args: ["--hidden"] });
+async function applyLoginItem(): Promise<void> {
+  if (!app.isPackaged) return;
+  if (process.platform === "linux") {
+    await applyLinuxAutostart(settings.launchAtLogin);
+    return;
+  }
+  if (process.platform === "darwin") app.setLoginItemSettings({ openAtLogin: settings.launchAtLogin });
+  else if (process.platform === "win32") app.setLoginItemSettings({ openAtLogin: settings.launchAtLogin, args: ["--hidden"] });
+}
+
+async function applyLinuxAutostart(enabled: boolean): Promise<void> {
+  const configHome = process.env.XDG_CONFIG_HOME?.trim();
+  const baseDirectory = configHome && isAbsolute(configHome) ? configHome : join(app.getPath("home"), ".config");
+  const autostartDirectory = join(baseDirectory, "autostart");
+  const path = join(autostartDirectory, "model-bridge.desktop");
+  if (!enabled) {
+    await unlink(path).catch((error: unknown) => { if (!isErrno(error, "ENOENT")) throw error; });
+    return;
+  }
+
+  await mkdir(autostartDirectory, { recursive: true });
+  const executable = process.env.APPIMAGE?.trim() || app.getPath("exe");
+  const contents = [
+    "[Desktop Entry]",
+    "Type=Application",
+    "Name=Model Bridge",
+    `Exec=${quoteDesktopExecArgument(executable)} --hidden`,
+    "Terminal=false",
+    "X-GNOME-Autostart-enabled=true",
+    ""
+  ].join("\n");
+  const temporaryPath = `${path}.${randomBytes(8).toString("hex")}.tmp`;
+  try {
+    await writeFile(temporaryPath, contents, { encoding: "utf8", mode: 0o600 });
+    await chmod(temporaryPath, 0o600);
+    await rename(temporaryPath, path);
+  } catch (error) {
+    await unlink(temporaryPath).catch(() => undefined);
+    throw error;
+  }
+}
+
+function quoteDesktopExecArgument(value: string): string {
+  return `"${value.replace(/([\\"`$])/g, "\\$1")}"`;
 }
 
 async function startGatewayNow(): Promise<void> {
@@ -188,7 +232,7 @@ function registerIpc(): void {
       isRunning: gateway !== null,
       gatewayError,
       port: GATEWAY_PORT,
-      keyStorageAvailable: safeStorage.isEncryptionAvailable(),
+      keyStorageAvailable: secureStorageAvailable(),
       settings,
       version: APP_VERSION,
       launchAtLoginAvailable: app.isPackaged
@@ -282,7 +326,7 @@ function registerIpc(): void {
   ipcMain.handle("settings:update", async (event, patch: unknown) => {
     assertTrusted(event);
     settings = await writeSettings(settings, patch);
-    applyLoginItem();
+    await applyLoginItem();
     return settings;
   });
 
@@ -359,7 +403,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 async function getLocalGatewayState(): Promise<string> {
-  if (!safeStorage.isEncryptionAvailable()) throw new Error("OS-protected key storage is unavailable. Enable the system keychain and restart the app.");
+  if (!secureStorageAvailable()) throw new Error(secureStorageUnavailableMessage());
   const path = join(app.getPath("userData"), "gateway-state.json");
   try {
     const parsed: unknown = JSON.parse(await readFile(path, "utf8"));

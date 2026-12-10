@@ -6,13 +6,13 @@
 
 <p align="center">
   <strong>Usa tus proveedores y modelos en Claude Desktop y Claude Code CLI.</strong><br>
-  Aplicación para Windows que conecta modelos locales y alojados mediante una puerta de enlace local.
+  Aplicación multiplataforma para Windows, macOS y Linux que conecta modelos locales y alojados mediante una puerta de enlace local.
 </p>
 
 <p align="center">
   <a href="https://github.com/vahapogut/claude-add-model/actions/workflows/ci.yml"><img src="https://github.com/vahapogut/claude-add-model/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="#instalación"><img src="https://img.shields.io/badge/Node.js-22%2B-339933?logo=nodedotjs&logoColor=white" alt="Node.js 22 o posterior"></a>
-  <img src="https://img.shields.io/badge/Platform-Windows-0078D4?logo=windows&logoColor=white" alt="Windows">
+  <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-4c1?logo=electron&logoColor=white" alt="Windows, macOS, Linux">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-2563eb" alt="Licencia Apache 2.0"></a>
 </p>
 
@@ -39,7 +39,7 @@ Este proyecto es independiente, no está afiliado a Anthropic ni cuenta con su r
 | Reintentos y alternativas | Reintenta errores de red, límites de velocidad y errores del servidor; puede probar hasta tres modelos alternativos antes de que empiece la respuesta. |
 | Panel | Consulta solicitudes, tokens, duración y errores; las últimas 300 solicitudes solo se guardan en memoria. |
 | Proveedores preconfigurados | 36 opciones locales y alojadas. Admite Anthropic Messages, OpenAI Chat Completions, OpenAI Responses y Gemini `generateContent`. |
-| Ejecución en segundo plano | El gateway puede iniciarse con la aplicación, permanecer en la bandeja y abrirse al iniciar sesión en Windows. |
+| Ejecución en segundo plano | El gateway puede iniciarse con la aplicación, permanecer en la bandeja y abrirse al iniciar sesión. |
 
 ## Capturas
 
@@ -89,17 +89,19 @@ La configuración de Claude Desktop se verificó en una instalación real de Win
 
 Todavía no hay un instalador publicado. Necesitas Git y Node.js 22 o posterior:
 
-```powershell
+```sh
 git clone https://github.com/vahapogut/claude-add-model.git
 cd claude-add-model
-npm install
+npm ci
 npm run dev
 ```
+
+**Plataformas:** Windows x64, macOS universal y Linux x64. Los paquetes se generan en CI y quedan disponibles 14 días; la compilación de macOS no está firmada ni notarizada. Linux requiere GNOME Keyring, KWallet o un Secret Service compatible para guardar claves de forma segura. Las sesiones reales de Claude en macOS/Linux aún no se han verificado. Consulta los [detalles de instalación en inglés](README.md#installation).
 
 ## Seguridad
 
 - El gateway solo escucha en `127.0.0.1:4317` y exige el token local.
-- Las claves de proveedores y del gateway se cifran con el almacenamiento protegido de Windows mediante Electron `safeStorage`.
+- Las claves de proveedores y del gateway se cifran con el almacén seguro del sistema mediante Electron `safeStorage`. En Linux se necesita GNOME Keyring, KWallet o un Secret Service compatible; el almacenamiento de respaldo no seguro se rechaza.
 - Los proveedores remotos deben usar HTTPS; HTTP solo se acepta para servicios locales como Ollama.
 - El archivo exportado incluye el token del gateway. No lo compartas públicamente.
 
