@@ -1,0 +1,115 @@
+<p align="center">
+  <img src="assets/anthropic-mark.svg" width="96" height="96" alt="Anthropic 标志">
+</p>
+
+<h1 align="center">Claude Desktop 与 Claude Code CLI 自定义模型启用器</h1>
+
+<p align="center">
+  <strong>使用你自己的服务商和模型，在 Claude Desktop 与 Claude Code CLI 中工作。</strong><br>
+  通过本地网关连接云端和本地 AI 模型的 Windows 应用。
+</p>
+
+<p align="center">
+  <a href="#安装"><img src="https://img.shields.io/badge/Node.js-22%2B-339933?logo=nodedotjs&logoColor=white" alt="Node.js 22 或更高版本"></a>
+  <img src="https://img.shields.io/badge/Platform-Windows-0078D4?logo=windows&logoColor=white" alt="Windows">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-2563eb" alt="Apache 2.0 许可证"></a>
+</p>
+
+<p align="center"><a href="README.md">English</a> · <strong>简体中文</strong> · <a href="README_es.md">Español</a> · <a href="README_tr.md">Türkçe</a> · <a href="README_ru.md">Русский</a> · <a href="README_hi.md">हिन्दी</a> · <a href="README_ar.md">العربية</a></p>
+
+<p align="center">
+  <a href="#安装">快速开始</a> · <a href="#功能">功能</a> · <a href="#截图">截图</a> · <a href="#参考资料">参考资料</a> · <a href="https://github.com/vahapogut/claude-add-model/issues">反馈问题</a>
+</p>
+
+---
+
+Model Bridge 在本机运行网关，将 Claude 请求转换为服务商使用的 API 格式，并通过客户端支持的配置连接 Claude Desktop 和 Claude Code CLI。它使用 Claude Desktop 的第三方推理配置，以及 Claude Code 文档化的 Anthropic 兼容网关和模型发现协议。客户端程序不会被修改或重新打包。
+
+这是一个独立项目，与 Anthropic 无隶属关系，也未获其认可。Claude 是 Anthropic 的商标。
+
+## 功能
+
+| 功能 | 说明 |
+|---|---|
+| 统一本地网关 | 一个网关连接所有已启用的服务商和模型。 |
+| 模型管理 | 手动添加或发现模型；搜索、编辑、复制，并启用或停用模型和服务商。 |
+| 连接测试 | 向模型发送简短请求，查看回答或服务商错误。 |
+| 模型选项 | 设置模型别名、Claude 行为、最高 effort 以及是否提供 1M 上下文选项。 |
+| 重试与备用模型 | 网络、限流和服务器错误可重试；主模型开始回答前失败时，可按顺序尝试最多三个备用模型。 |
+| 仪表板 | 查看请求、token、耗时和错误；最近 300 条请求仅保存在内存中。 |
+| 提供商预设 | 36 个云端和本地预设，支持 Anthropic Messages、OpenAI Chat Completions、OpenAI Responses 和 Gemini `generateContent`。 |
+| 后台运行 | 网关可随应用启动、留在系统托盘中，并在 Windows 登录时启动。 |
+
+## 截图
+
+应用界面截图使用模拟数据。下面的 Claude Desktop 与 Claude Code CLI 截图来自实际运行。
+
+**Claude Code CLI：模型选择器和成功回复**
+
+| `/model` 中的网关模型 | 终端中的成功回复 |
+|---|---|
+| ![Claude Code 选择器中显示 DeepSeek V4.1 Flash](assets/claude-code-cli-model-picker.png) | ![DeepSeek V4.1 Flash 通过 Model Bridge 回复终端请求](assets/claude-code-cli-response.png) |
+
+**Model Bridge 中的 Claude Code 设置**
+
+![分别配置 Claude Desktop Code 与 CLI/IDE 的 Model Bridge 页面](assets/claude-code-cli.png)
+
+**Claude Desktop Code 模型选择器**
+
+![Claude Desktop Code 中选中的 DeepSeek V4.1 Flash 网关模型](assets/claude-desktop-code-model-picker.png)
+
+## 工作原理
+
+1. 在 Model Bridge 中添加服务商和启用的模型。
+2. Claude Desktop 使用导出的第三方推理配置；Claude Code CLI 使用写入用户 `settings.json` 的网关 URL、访问令牌和模型发现设置。
+3. 网关将请求转发到相应服务商，并把响应返回给 Claude。
+
+### 连接 Claude Desktop
+
+在 Model Bridge 的 **Claude Desktop** 页面导出配置。在 Claude Desktop 中启用 Developer Mode，然后打开 **Developer → Configure Third-Party Inference…**，导入文件并应用更改、重新启动。
+
+### 连接 Claude Code CLI
+
+启动网关，在 Model Bridge 的 **Claude Code** 页面点击 **Configure CLI and IDE**。关闭并重新打开终端，运行 `claude`，输入 `/model`，然后选择网关模型。添加、删除或重命名模型后，重新启动 CLI 会话以刷新列表。
+
+## 已验证
+
+Claude Desktop 配置已在真实 Windows 安装中验证。Claude Code CLI 已在 Windows 的 **v2.1.216** 中验证：网关模型出现在 `/model` 中，并成功回答终端请求。IDE 扩展尚未单独验证。
+
+## 使用前须知
+
+- Claude Desktop 的第三方模式使用网关模型，不会同时列出 Claude.ai 订阅模型。
+- Claude Desktop 和 CLI 请求都需要 Model Bridge 网关运行。
+- Claude Code 的用户 `settings.json` 会以明文保存网关令牌，请妥善保护该文件。
+- 模型功能取决于服务商；添加模型不会自动提供工具、图像输入或长上下文能力。
+- Anthropic 专有功能在其他 API 格式中可能无法传递。
+
+## 安装
+
+目前尚未发布安装程序。需要 Git 和 Node.js 22 或更高版本：
+
+```powershell
+git clone https://github.com/vahapogut/claude-add-model.git
+cd claude-add-model
+npm install
+npm run dev
+```
+
+## 安全
+
+- 网关只监听 `127.0.0.1:4317`，并要求本机生成的访问令牌。
+- 服务商密钥和网关密钥通过 Electron `safeStorage` 使用 Windows 保护存储加密。
+- 远程服务商必须使用 HTTPS；本机 Ollama 等服务可使用 HTTP。
+- 导出的配置包含网关密钥。不要公开分享。
+
+## 参考资料
+
+- [Claude Desktop 网关设置](https://claude.com/docs/third-party/claude-desktop/gateway)
+- [Claude Code 网关兼容指南](https://code.claude.com/docs/en/llm-gateway-protocol)
+- [Claude Code 模型配置](https://code.claude.com/docs/en/model-config)
+
+## 许可证
+
+Apache-2.0，详见 [LICENSE](LICENSE)。本项目与 Anthropic 无隶属关系，也未获其认可。
+
+Maintained by [vahapogut](https://github.com/vahapogut) · [LinkedIn](https://www.linkedin.com/in/abdulvahap-ogut-343992398/)

@@ -1,0 +1,115 @@
+<p align="center">
+  <img src="assets/anthropic-mark.svg" width="96" height="96" alt="Anthropic लोगो">
+</p>
+
+<h1 align="center">Claude Desktop और Claude Code CLI के लिए कस्टम मॉडल सक्षमकर्ता</h1>
+
+<p align="center">
+  <strong>Claude Desktop और Claude Code CLI में अपने प्रदाता और मॉडल इस्तेमाल करें।</strong><br>
+  स्थानीय गेटवे के ज़रिए स्थानीय और क्लाउड AI मॉडल जोड़ने वाला Windows ऐप।
+</p>
+
+<p align="center">
+  <a href="#इंस्टॉल"><img src="https://img.shields.io/badge/Node.js-22%2B-339933?logo=nodedotjs&logoColor=white" alt="Node.js 22 या नया"></a>
+  <img src="https://img.shields.io/badge/Platform-Windows-0078D4?logo=windows&logoColor=white" alt="Windows">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-2563eb" alt="Apache 2.0 लाइसेंस"></a>
+</p>
+
+<p align="center"><a href="README.md">English</a> · <a href="README_zh.md">简体中文</a> · <a href="README_es.md">Español</a> · <a href="README_tr.md">Türkçe</a> · <a href="README_ru.md">Русский</a> · <strong>हिन्दी</strong> · <a href="README_ar.md">العربية</a></p>
+
+<p align="center">
+  <a href="#इंस्टॉल">जल्दी शुरू करें</a> · <a href="#सुविधाएँ">सुविधाएँ</a> · <a href="#स्क्रीनशॉट">स्क्रीनशॉट</a> · <a href="#संदर्भ">संदर्भ</a> · <a href="https://github.com/vahapogut/claude-add-model/issues">समस्या बताएँ</a>
+</p>
+
+---
+
+Model Bridge आपके कंप्यूटर पर गेटवे चलाता है, Claude के अनुरोधों को प्रदाता के API प्रारूप में बदलता है और समर्थित सेटिंग्स से Claude Desktop तथा Claude Code CLI को जोड़ता है। यह Claude Desktop की आधिकारिक third-party inference सेटिंग और Claude Code के दस्तावेज़ित Anthropic-संगत गेटवे तथा model discovery प्रोटोकॉल का उपयोग करता है। क्लाइंट ऐप में बदलाव या repackaging नहीं होती।
+
+यह स्वतंत्र परियोजना है; इसका Anthropic से संबंध नहीं है और Anthropic ने इसका समर्थन नहीं किया है। Claude, Anthropic का ट्रेडमार्क है।
+
+## सुविधाएँ
+
+| सुविधा | विवरण |
+|---|---|
+| एक स्थानीय गेटवे | सभी सक्षम प्रदाताओं और मॉडलों को जोड़ता है। |
+| मॉडल प्रबंधन | मॉडल हाथ से जोड़ें या खोजें; खोजें, संपादित करें, प्रतिलिपि बनाएँ और मॉडल/प्रदाता चालू या बंद करें। |
+| कनेक्शन जाँच | मॉडल को छोटा अनुरोध भेजकर उत्तर या प्रदाता की त्रुटि दिखाता है। |
+| मॉडल विकल्प | alias, Claude जैसा व्यवहार, अधिकतम effort और 1M context विकल्प सेट करें। |
+| retry और fallback | नेटवर्क, rate-limit और server त्रुटियों पर retry; उत्तर शुरू होने से पहले अधिकतम तीन fallback मॉडल आज़माए जा सकते हैं। |
+| अनुरोध डैशबोर्ड | अनुरोध, token, अवधि और त्रुटियाँ दिखाता है; हाल के 300 अनुरोध केवल memory में रहते हैं। |
+| प्रदाता presets | 36 cloud और local विकल्प। Anthropic Messages, OpenAI Chat Completions, OpenAI Responses और Gemini `generateContent` समर्थित हैं। |
+| background में चलना | गेटवे ऐप के साथ शुरू हो सकता है, system tray में चल सकता है और Windows sign-in पर खुल सकता है। |
+
+## स्क्रीनशॉट
+
+ऐप UI के बाकी स्क्रीनशॉट demo data दिखाते हैं। नीचे Claude Desktop और Claude Code CLI के वास्तविक रन के स्क्रीनशॉट हैं।
+
+**Claude Code CLI: `/model` सूची और सफल उत्तर**
+
+| Picker में gateway मॉडल | Terminal का उत्तर |
+|---|---|
+| ![Claude Code model picker में DeepSeek V4.1 Flash](assets/claude-code-cli-model-picker.png) | ![Model Bridge के ज़रिए DeepSeek V4.1 Flash का terminal अनुरोध पर उत्तर](assets/claude-code-cli-response.png) |
+
+**Model Bridge का Claude Code सेटअप पेज**
+
+![Claude Desktop Code और CLI/IDE के अलग सेटअप निर्देश](assets/claude-code-cli.png)
+
+**Claude Desktop Code model picker**
+
+![Claude Desktop Code में चुना गया DeepSeek V4.1 Flash gateway मॉडल](assets/claude-desktop-code-model-picker.png)
+
+## यह कैसे काम करता है
+
+1. Model Bridge में प्रदाता जोड़ें और मॉडल सक्षम करें।
+2. Claude Desktop imported third-party inference config इस्तेमाल करता है। Claude Code CLI को user `settings.json` में gateway URL, local token और model discovery settings मिलती हैं।
+3. गेटवे अनुरोध को सही प्रदाता तक भेजता है और उत्तर Claude को लौटाता है।
+
+### Claude Desktop जोड़ें
+
+Model Bridge के **Claude Desktop** पेज से configuration export करें। Claude Desktop में Developer Mode चालू करें, फिर **Developer → Configure Third-Party Inference…** खोलें, फ़ाइल import करें, बदलाव लागू करें और ऐप relaunch करें।
+
+### Claude Code CLI जोड़ें
+
+गेटवे शुरू करें। Model Bridge के **Claude Code** पेज में **Configure CLI and IDE** चुनें। Terminal बंद करके फिर खोलें, `claude` चलाएँ, `/model` लिखें और gateway मॉडल चुनें। मॉडल जोड़ने, हटाने या नाम बदलने के बाद CLI session restart करें।
+
+## सत्यापन
+
+Claude Desktop configuration को वास्तविक Windows installation पर जाँचा गया। Claude Code CLI को Windows पर **v2.1.216** में जाँचा गया: gateway मॉडल `/model` में दिखा और terminal अनुरोध का सफल उत्तर मिला। IDE extension को अलग से नहीं जाँचा गया।
+
+## इस्तेमाल से पहले
+
+- Third-party mode में Claude Desktop gateway के मॉडल इस्तेमाल करता है; Claude.ai subscription वाले मॉडल साथ में नहीं दिखते।
+- जवाब पाने के लिए Model Bridge gateway चालू रहना चाहिए।
+- Claude Code का user `settings.json` gateway token को plain text में रखता है। इस फ़ाइल को निजी रखें।
+- मॉडल की सुविधाएँ प्रदाता पर निर्भर हैं; मॉडल जोड़ने से tools, image input या long context अपने आप नहीं मिलता।
+- Anthropic-only सुविधाएँ दूसरे API प्रारूपों में उपलब्ध न हों।
+
+## इंस्टॉल
+
+अभी installer प्रकाशित नहीं हुआ है। Git और Node.js 22 या नया चाहिए:
+
+```powershell
+git clone https://github.com/vahapogut/claude-add-model.git
+cd claude-add-model
+npm install
+npm run dev
+```
+
+## सुरक्षा
+
+- गेटवे केवल `127.0.0.1:4317` पर सुनता है और local token माँगता है।
+- प्रदाता और गेटवे keys Electron `safeStorage` से Windows protected storage में encrypt होती हैं।
+- Remote providers को HTTPS चाहिए; HTTP केवल Ollama जैसी local सेवाओं के लिए है।
+- Export की गई फ़ाइल में gateway token होता है। इसे सार्वजनिक न करें।
+
+## संदर्भ
+
+- [Claude Desktop gateway setup](https://claude.com/docs/third-party/claude-desktop/gateway)
+- [Claude Code gateway compatibility guide](https://code.claude.com/docs/en/llm-gateway-protocol)
+- [Claude Code model configuration](https://code.claude.com/docs/en/model-config)
+
+## लाइसेंस
+
+Apache-2.0; [LICENSE](LICENSE) देखें। यह स्वतंत्र परियोजना है और Anthropic से संबद्ध या समर्थित नहीं है।
+
+Maintained by [vahapogut](https://github.com/vahapogut) · [LinkedIn](https://www.linkedin.com/in/abdulvahap-ogut-343992398/)

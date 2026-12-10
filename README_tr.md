@@ -1,7 +1,11 @@
-# Claude Desktop Model Bridge
+<p align="center">
+  <img src="assets/anthropic-mark.svg" width="96" height="96" alt="Anthropic logosu">
+</p>
+
+<h1 align="center">Claude Desktop &amp; Claude Code CLI Custom Model Enabler</h1>
 
 <p align="center">
-  <strong>Kendi sağlayıcıların. Kendi modellerin. Claude Desktop ve Claude Code'da.</strong><br>
+  <strong>Kendi sağlayıcıların. Kendi modellerin. Claude Desktop ve Claude Code terminalinde.</strong><br>
   Claude'un model seçicilerini yerel ve barındırılan sağlayıcılara bağlayan Windows gateway uygulaması.
 </p>
 
@@ -11,7 +15,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-2563eb" alt="Apache License 2.0"></a>
 </p>
 
-<p align="center"><a href="README.md">English</a> · <strong>Türkçe</strong></p>
+<p align="center"><a href="README.md">English</a> · <a href="README_zh.md">简体中文</a> · <a href="README_es.md">Español</a> · <strong>Türkçe</strong> · <a href="README_ru.md">Русский</a> · <a href="README_hi.md">हिन्दी</a> · <a href="README_ar.md">العربية</a></p>
 
 <p align="center">
   <a href="#kurulum"><strong>Hızlı başlangıç</strong></a> ·
@@ -78,6 +82,14 @@ Uygulama ekran görüntülerindeki veriler demodur. Bunları gerçek uygulamayı
 **Claude Desktop Code model seçicisi**
 
 ![Claude Desktop Code sekmesinde seçili DeepSeek V4.1 Flash gateway modeli](assets/claude-desktop-code-model-picker.png)
+
+### Claude Code CLI doğrulaması
+
+Windows'ta Claude Code **v2.1.216** ile doğrulandı: gateway modeli `/model` listesinde göründü ve terminalden gönderilen isteği yanıtladı.
+
+| Seçicide görünen gateway modeli | Terminalden başarılı yanıt |
+|---|---|
+| ![Claude Code model seçicisinde listelenen DeepSeek V4.1 Flash](assets/claude-code-cli-model-picker.png) | ![Claude Code'un Model Bridge üzerinden DeepSeek V4.1 Flash'a istek gönderip yanıt alması](assets/claude-code-cli-response.png) |
 
 ## Nasıl çalışır
 
@@ -172,7 +184,7 @@ CLI/IDE bağlantısı Claude Code'un belgelenmiş gateway entegrasyonunu kullan�
 
 - **Claude abonelik modellerin aynı listede görünmez.** Üçüncü taraf modunda Claude Desktop yalnızca gateway'deki modellerle çalışır. Geri dönmek için Claude Desktop'ın giriş ekranında Claude.ai ile oturum açmayı seç.
 - **Claude Desktop içe aktarması gerçek bir Windows kurulumunda doğrulandı.** Dışa aktarılan yapılandırma başarıyla içe aktarıldı ve DeepSeek V4.1 Flash Code sekmesinin model seçicisinde göründü.
-- **Claude Code CLI/IDE bağlantısı henüz kurulu bir Claude Code sürümünde doğrulanmadı.** Belgelenmiş gateway ve keşif protokolünü kullanıyor; kalan kontrol, yapılandırılmış sağlayıcıyla gerçek bir oturum açmak.
+- **Claude Code CLI, Windows'ta v2.1.216 ile test edildi.** Gateway modeli `/model` listesinde göründü ve terminal isteğine başarıyla yanıt verdi. IDE uzantısı ayrıca test edilmedi.
 - **Claude Desktop'ın yanıt verebilmesi için gateway çalışıyor olmalıdır.** Her gün kullanıyorsan **Start the gateway when Model Bridge opens** ve **Keep running in the tray** seçeneklerini aç.
 - **Bir model, sağlayıcısının sunduğu kadar yeteneklidir.** Bir modeli listelemek ona araç kullanımı, görüntü girdisi, akıl yürütme ya da uzun bağlam penceresi kazandırmaz.
 
@@ -236,3 +248,5 @@ src/renderer/      pencere
 Apache-2.0. [LICENSE](LICENSE) dosyasına bak.
 
 Bu bağımsız bir projedir. Anthropic ile bağlantılı değildir ve Anthropic tarafından onaylanmamıştır. Claude, Anthropic'in ticari markasıdır.
+
+Maintained by [vahapogut](https://github.com/vahapogut) · [LinkedIn](https://www.linkedin.com/in/abdulvahap-ogut-343992398/)

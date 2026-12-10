@@ -1,7 +1,11 @@
-# Claude Desktop Model Bridge
+<p align="center">
+  <img src="assets/anthropic-mark.svg" width="96" height="96" alt="Anthropic logo">
+</p>
+
+<h1 align="center">Claude Desktop &amp; Claude Code CLI Custom Model Enabler</h1>
 
 <p align="center">
-  <strong>Your providers. Your models. In Claude Desktop and Claude Code.</strong><br>
+  <strong>Your providers. Your models. In Claude Desktop and Claude Code CLI.</strong><br>
   A local Windows gateway that connects Claude's model pickers to hosted and local providers.
 </p>
 
@@ -11,7 +15,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-2563eb" alt="Apache License 2.0"></a>
 </p>
 
-<p align="center"><strong>English</strong> · <a href="README_tr.md">Türkçe</a></p>
+<p align="center"><strong>English</strong> · <a href="README_zh.md">简体中文</a> · <a href="README_es.md">Español</a> · <a href="README_tr.md">Türkçe</a> · <a href="README_ru.md">Русский</a> · <a href="README_hi.md">हिन्दी</a> · <a href="README_ar.md">العربية</a></p>
 
 <p align="center">
   <a href="#installation"><strong>Quick start</strong></a> ·
@@ -78,6 +82,14 @@ The app screenshots show demo data and are produced by `npm run e2e`, which driv
 **Claude Desktop Code model picker**
 
 ![Claude Desktop Code tab with the DeepSeek V4.1 Flash gateway model selected](assets/claude-desktop-code-model-picker.png)
+
+### Claude Code CLI verification
+
+Verified on Windows with Claude Code **v2.1.216**: the gateway model appeared in `/model` and completed a terminal request.
+
+| Gateway model in the picker | Successful terminal response |
+|---|---|
+| ![DeepSeek V4.1 Flash listed in Claude Code's model picker](assets/claude-code-cli-model-picker.png) | ![Claude Code sends a prompt to DeepSeek V4.1 Flash through Model Bridge and receives a response](assets/claude-code-cli-response.png) |
 
 ## How it works
 
@@ -172,7 +184,7 @@ This is Claude Code's documented gateway integration, not reverse engineering. I
 
 - **Your Claude subscription models are not listed alongside.** In third-party mode, Claude Desktop runs on the gateway's models only. To go back, choose the Claude.ai sign-in on Claude Desktop's login screen.
 - **Claude Desktop import was verified on a real Windows installation.** The exported configuration was imported successfully, and DeepSeek V4.1 Flash appeared in the Code tab's model picker.
-- **The Claude Code CLI/IDE connection has not been confirmed against an installed Claude Code build yet.** It uses the documented gateway and discovery protocol; the remaining check is a real client session with the configured provider.
+- **Claude Code CLI was verified on Windows with v2.1.216.** The gateway model appeared in `/model` and successfully answered a terminal prompt. The IDE extension setup has not been tested separately.
 - **The gateway must be running** for Claude Desktop to answer. Turn on **Start the gateway when Model Bridge opens** and **Keep running in the tray** if you use it daily.
 - **A model is only as capable as its provider.** Listing a model does not give it tool use, image input, reasoning, or a long context window.
 
@@ -236,3 +248,5 @@ src/renderer/      the window
 Apache-2.0. See [LICENSE](LICENSE).
 
 This is an independent project. It is not affiliated with or endorsed by Anthropic. Claude is a trademark of Anthropic.
+
+Maintained by [vahapogut](https://github.com/vahapogut) · [LinkedIn](https://www.linkedin.com/in/abdulvahap-ogut-343992398/)

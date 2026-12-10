@@ -1,0 +1,115 @@
+<p align="center">
+  <img src="assets/anthropic-mark.svg" width="96" height="96" alt="شعار Anthropic">
+</p>
+
+<h1 align="center">تفعيل النماذج المخصصة في Claude Desktop وClaude Code CLI</h1>
+
+<p align="center">
+  <strong>استخدم مزوّديك ونماذجك في Claude Desktop وClaude Code CLI.</strong><br>
+  تطبيق Windows يربط النماذج المحلية والسحابية عبر بوابة محلية.
+</p>
+
+<p align="center">
+  <a href="#التثبيت"><img src="https://img.shields.io/badge/Node.js-22%2B-339933?logo=nodedotjs&logoColor=white" alt="Node.js 22 أو أحدث"></a>
+  <img src="https://img.shields.io/badge/Platform-Windows-0078D4?logo=windows&logoColor=white" alt="Windows">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-2563eb" alt="ترخيص Apache 2.0"></a>
+</p>
+
+<p align="center"><a href="README.md">English</a> · <a href="README_zh.md">简体中文</a> · <a href="README_es.md">Español</a> · <a href="README_tr.md">Türkçe</a> · <a href="README_ru.md">Русский</a> · <a href="README_hi.md">हिन्दी</a> · <strong>العربية</strong></p>
+
+<p align="center">
+  <a href="#التثبيت">بدء سريع</a> · <a href="#الميزات">الميزات</a> · <a href="#لقطات-الشاشة">لقطات الشاشة</a> · <a href="#المراجع">المراجع</a> · <a href="https://github.com/vahapogut/claude-add-model/issues">الإبلاغ عن مشكلة</a>
+</p>
+
+---
+
+يشغّل Model Bridge بوابة على جهازك، ويحوّل طلبات Claude إلى صيغة API التي يستخدمها المزوّد، ويربط Claude Desktop وClaude Code CLI عبر الإعدادات المدعومة. يستخدم إعداد الاستدلال الرسمي من جهة خارجية في Claude Desktop، وبروتوكول البوابة المتوافق مع Anthropic واكتشاف النماذج الموثق لـ Claude Code. لا يعدّل التطبيقين ولا يعيد تغليفهما.
+
+هذا مشروع مستقل، ولا يتبع Anthropic أو يحظى بتأييدها. Claude علامة تجارية لـ Anthropic.
+
+## الميزات
+
+| الميزة | الوصف |
+|---|---|
+| بوابة محلية واحدة | تربط جميع المزوّدين والنماذج المفعّلة. |
+| إدارة النماذج | أضف النماذج يدويًا أو اكتشفها؛ ابحث وعدّل وانسخ وفعّل أو عطّل النماذج والمزوّدين. |
+| اختبار الاتصال | يرسل طلبًا قصيرًا إلى النموذج ويعرض الرد أو خطأ المزوّد. |
+| إعدادات لكل نموذج | اضبط الاسم المستعار وسلوك Claude وأعلى مستوى effort وخيار سياق 1M. |
+| إعادة المحاولة والبدائل | يعيد المحاولة عند أخطاء الشبكة وتحديد المعدل والخادم؛ ويمكن تجربة ما يصل إلى ثلاثة نماذج بديلة قبل بدء الرد. |
+| لوحة الطلبات | تعرض الطلبات والرموز والمدة والأخطاء؛ وتُحفظ آخر 300 طلب في الذاكرة فقط. |
+| إعدادات مزوّد جاهزة | 36 خيارًا محليًا ومستضافًا. تدعم Anthropic Messages وOpenAI Chat Completions وOpenAI Responses وGemini `generateContent`. |
+| العمل في الخلفية | يمكن تشغيل البوابة مع التطبيق وإبقاؤها في شريط النظام وتشغيلها عند تسجيل الدخول إلى Windows. |
+
+## لقطات الشاشة
+
+تستخدم لقطات واجهة التطبيق بيانات تجريبية. لقطات Claude Desktop وClaude Code CLI أدناه من تشغيل فعلي.
+
+**Claude Code CLI: ظهور النموذج والرد بنجاح**
+
+| نموذج البوابة في `/model` | رد ناجح في الطرفية |
+|---|---|
+| ![ظهور DeepSeek V4.1 Flash في قائمة نماذج Claude Code](assets/claude-code-cli-model-picker.png) | ![رد DeepSeek V4.1 Flash على طلب طرفية عبر Model Bridge](assets/claude-code-cli-response.png) |
+
+**إعداد Claude Code داخل Model Bridge**
+
+![صفحة Model Bridge بإعدادات منفصلة لـ Claude Desktop Code وCLI/IDE](assets/claude-code-cli.png)
+
+**قائمة نماذج Claude Desktop Code**
+
+![اختيار نموذج DeepSeek V4.1 Flash للبوابة في تبويب Code في Claude Desktop](assets/claude-desktop-code-model-picker.png)
+
+## طريقة العمل
+
+1. أضف المزوّدين وفعّل النماذج في Model Bridge.
+2. يستخدم Claude Desktop ملف إعداد الاستدلال من جهة خارجية. ويستخدم Claude Code CLI عنوان البوابة والرمز المحلي وإعدادات اكتشاف النماذج المحفوظة في `settings.json` للمستخدم.
+3. توجّه البوابة كل طلب إلى المزوّد المناسب وتعيد الرد إلى Claude.
+
+### ربط Claude Desktop
+
+من صفحة **Claude Desktop** في Model Bridge، صدّر ملف الإعداد. فعّل Developer Mode في Claude Desktop، ثم افتح **Developer → Configure Third-Party Inference…**، واستورد الملف، وطبّق التغييرات ثم أعد التشغيل.
+
+### ربط Claude Code CLI
+
+شغّل البوابة، ثم افتح صفحة **Claude Code** في Model Bridge واختر **Configure CLI and IDE**. أغلق الطرفية وافتحها مجددًا، وشغّل `claude`، واكتب `/model`، ثم اختر نموذج البوابة. أعد تشغيل جلسة CLI بعد إضافة نموذج أو حذفه أو تغيير اسمه.
+
+## التحقق
+
+تم التحقق من إعداد Claude Desktop على تثبيت حقيقي في Windows. وتم اختبار Claude Code CLI على Windows بالإصدار **v2.1.216**: ظهر نموذج البوابة في `/model` وردّ بنجاح على طلب من الطرفية. لم يتم اختبار إضافة IDE بشكل منفصل.
+
+## قبل الاستخدام
+
+- في وضع مزوّد الطرف الثالث، يستخدم Claude Desktop نماذج البوابة ولا يعرض نماذج اشتراك Claude.ai معها.
+- يجب أن تبقى بوابة Model Bridge قيد التشغيل كي يجيب Claude Desktop وCLI.
+- يحفظ `settings.json` الخاص بـ Claude Code رمز البوابة كنص عادي. أبقِ هذا الملف خاصًا.
+- تعتمد قدرات النموذج على المزوّد؛ إضافة نموذج لا تمنحه تلقائيًا استخدام الأدوات أو إدخال الصور أو سياقًا طويلًا.
+- قد لا تتوفر بعض ميزات Anthropic الخاصة في تنسيقات API الأخرى.
+
+## التثبيت
+
+لم يُنشر مُثبّت بعد. تحتاج إلى Git وNode.js 22 أو أحدث:
+
+```powershell
+git clone https://github.com/vahapogut/claude-add-model.git
+cd claude-add-model
+npm install
+npm run dev
+```
+
+## الأمان
+
+- تستمع البوابة على `127.0.0.1:4317` فقط وتتطلب رمزًا محليًا.
+- تُشفّر مفاتيح المزوّد والبوابة باستخدام مخزن Windows المحمي عبر Electron `safeStorage`.
+- يجب أن تستخدم المزوّدات البعيدة HTTPS؛ ويُقبل HTTP للخدمات المحلية مثل Ollama فقط.
+- يحتوي الملف المُصدّر على رمز البوابة. لا تنشره.
+
+## المراجع
+
+- [إعداد بوابة Claude Desktop](https://claude.com/docs/third-party/claude-desktop/gateway)
+- [دليل توافق بوابة Claude Code](https://code.claude.com/docs/en/llm-gateway-protocol)
+- [إعداد نماذج Claude Code](https://code.claude.com/docs/en/model-config)
+
+## الترخيص
+
+Apache-2.0، راجع [LICENSE](LICENSE). هذا مشروع مستقل ولا يتبع Anthropic أو يحظى بتأييدها.
+
+Maintained by [vahapogut](https://github.com/vahapogut) · [LinkedIn](https://www.linkedin.com/in/abdulvahap-ogut-343992398/)
