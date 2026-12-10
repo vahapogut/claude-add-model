@@ -12,7 +12,9 @@ const MAX_FALLBACKS = 3;
 const RETRYABLE = new Set([408, 429, 500, 502, 503, 504, 529]);
 const BLOCKED_HEADERS = new Set(["host", "content-length", "content-type", "connection", "transfer-encoding", "accept-encoding"]);
 const CONTEXT_OVERFLOW = /context (?:length|window)|maximum context|too many tokens|prompt is too long|input is too long|exceeds? the (?:model'?s? )?(?:maximum|max)/i;
-const CLAUDE_CODE_MODEL_PREFIX = "model-bridge/claude-code/";
+// Older Claude Code builds only accept discovered model IDs that begin with "claude" or "anthropic".
+const CLAUDE_CODE_MODEL_PREFIX = "claude-code/";
+const LEGACY_CLAUDE_CODE_MODEL_PREFIX = "model-bridge/claude-code/";
 
 export interface GatewayOptions {
   port: number;
@@ -149,7 +151,8 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse,
   }
   const all = listCandidates(options.profiles());
   const requested = (body.model as string).replace(/\[1m\]$/i, "");
-  const routeAlias = requested.startsWith(CLAUDE_CODE_MODEL_PREFIX) ? requested.slice(CLAUDE_CODE_MODEL_PREFIX.length) : requested;
+  const routeAlias = requested.startsWith(CLAUDE_CODE_MODEL_PREFIX) ? requested.slice(CLAUDE_CODE_MODEL_PREFIX.length)
+    : requested.startsWith(LEGACY_CLAUDE_CODE_MODEL_PREFIX) ? requested.slice(LEGACY_CLAUDE_CODE_MODEL_PREFIX.length) : requested;
   const primary = all.find((candidate) => desktopGatewayModelId(candidate.resolved.profile.id, candidate.route) === routeAlias)
     ?? all.find((candidate) => candidate.route.desktopModelId === routeAlias);
   if (!primary) { sendJson(response, 404, anthroError("not_found_error", `Model "${requested}" is not an enabled route in Model Bridge.`)); return; }
