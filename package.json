@@ -73,10 +73,6 @@
         "AppImage",
         "deb"
       ],
-      "depends": [
-        "default",
-        "libsecret-1-0"
-      ],
       "artifactName": "Model-Bridge-${version}-${arch}.${ext}"
     },
     "nsis": {
