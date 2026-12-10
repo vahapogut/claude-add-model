@@ -69,6 +69,7 @@
     },
     "linux": {
       "category": "Development",
+      "maintainer": "Vahap Ogut <vahapogut@gmail.com>",
       "target": [
         "AppImage",
         "deb"
