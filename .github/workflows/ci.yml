@@ -25,6 +25,7 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - run: npm run smoke
       - run: npm run package:win
       - run: npm run package:portable
       - name: Verify packages
@@ -48,6 +49,7 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - run: npm run smoke
       - run: npm run package:mac
       - name: Verify packages
         run: ls -lh release/*.dmg release/*.zip
@@ -72,6 +74,7 @@ jobs:
           cache: npm
       - run: sudo apt-get update && sudo apt-get install -y libfuse2
       - run: npm ci
+      - run: npm run smoke
       - run: npm run package:linux
       - name: Verify packages
         run: ls -lh release/*.AppImage release/*.deb
