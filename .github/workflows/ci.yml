@@ -27,10 +27,13 @@ jobs:
       - run: npm ci
       - run: npm run package:win
       - run: npm run package:portable
+      - name: Verify packages
+        shell: bash
+        run: ls -lh release/Model-Bridge-Setup-*.exe release/Model-Bridge-Portable-*.exe
       - uses: actions/upload-artifact@v4
         with:
           name: model-bridge-windows
-          path: release/*
+          path: release/*.exe
           if-no-files-found: error
           retention-days: 14
 
@@ -46,10 +49,14 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run package:mac
+      - name: Verify packages
+        run: ls -lh release/*.dmg release/*.zip
       - uses: actions/upload-artifact@v4
         with:
           name: model-bridge-macos
-          path: release/*
+          path: |
+            release/*.dmg
+            release/*.zip
           if-no-files-found: error
           retention-days: 14
 
@@ -66,9 +73,13 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y libfuse2
       - run: npm ci
       - run: npm run package:linux
+      - name: Verify packages
+        run: ls -lh release/*.AppImage release/*.deb
       - uses: actions/upload-artifact@v4
         with:
           name: model-bridge-linux-x64
-          path: release/*
+          path: |
+            release/*.AppImage
+            release/*.deb
           if-no-files-found: error
           retention-days: 14

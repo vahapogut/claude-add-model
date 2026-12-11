@@ -24,10 +24,10 @@
     "smoke": "npm run build && node scripts/smoke.cjs",
     "e2e": "npm run build && electron scripts/e2e.cjs",
     "icon": "node scripts/make-icon.mjs",
-    "package:win": "npm run build && electron-builder --win nsis",
-    "package:portable": "npm run build && electron-builder --win portable",
-    "package:mac": "npm run build && electron-builder --mac dmg zip --universal",
-    "package:linux": "npm run build && electron-builder --linux AppImage deb --x64"
+    "package:win": "npm run build && electron-builder --win nsis --publish never",
+    "package:portable": "npm run build && electron-builder --win portable --publish never",
+    "package:mac": "npm run build && electron-builder --mac dmg zip --universal --publish never",
+    "package:linux": "npm run build && electron-builder --linux AppImage deb --x64 --publish never"
   },
   "devDependencies": {
     "@types/node": "^22.19.0",
@@ -39,7 +39,11 @@
     "glob": "14.0.6",
     "minimatch": "11.0.12",
     "rimraf": "6.1.4",
-    "tar": "8.0.2"
+    "tar": "8.0.2",
+    "@electron/asar": {
+      "glob": "^7.2.3",
+      "minimatch": "^3.1.2"
+    }
   },
   "build": {
     "appId": "com.desktopmodelbridge.app",
@@ -75,6 +79,9 @@
         "deb"
       ],
       "artifactName": "Model-Bridge-${version}-${arch}.${ext}"
+    },
+    "portable": {
+      "artifactName": "Model-Bridge-Portable-${version}.${ext}"
     },
     "nsis": {
       "oneClick": false,
