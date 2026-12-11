@@ -109,7 +109,7 @@ The Code tab in Claude Desktop uses the same third-party provider configuration 
 
 ## Installation
 
-Model Bridge builds packages for Windows x64, macOS (universal for Intel and Apple Silicon), and Linux x64. The macOS build is unsigned and not notarized, so Gatekeeper may ask you to approve it on first launch; automatic launch may not work reliably until the app is signed and notarized. Linux needs a working Secret Service keyring such as GNOME Keyring or KWallet to save provider keys securely; Model Bridge refuses to save keys when Electron reports its insecure `basic_text` fallback. The `.deb` includes `libsecret-1-0`; AppImage users must install it and a keyring themselves.
+Download the package for your system from the [latest release](https://github.com/vahapogut/claude-add-model/releases/latest). Model Bridge builds packages for Windows x64, macOS (universal for Intel and Apple Silicon), and Linux x64. The macOS build is unsigned and not notarized, so Gatekeeper may ask you to approve it on first launch; automatic launch may not work reliably until the app is signed and notarized. Linux needs a working Secret Service keyring such as GNOME Keyring or KWallet to save provider keys securely; Model Bridge refuses to save keys when Electron reports its insecure `basic_text` fallback. The `.deb` includes `libsecret-1-0`; AppImage users must install it and a keyring themselves.
 
 To run from source, install Git and Node.js 22 or newer, then run:
 
@@ -129,7 +129,7 @@ Build packages on the matching operating system:
 | macOS Intel + Apple Silicon | `npm run package:mac` | Universal `.dmg` and `.zip` in `release/` |
 | Linux x64 | `npm run package:linux` | `.AppImage` and Debian/Ubuntu `.deb` in `release/` |
 
-The [CI workflow](https://github.com/vahapogut/claude-add-model/actions/workflows/ci.yml) builds these packages and uploads them as artifacts for 14 days. There is no versioned GitHub Release yet. Claude Desktop and Claude Code were manually verified on Windows; the macOS and Linux builds still need client-session verification on those systems.
+The [CI workflow](https://github.com/vahapogut/claude-add-model/actions/workflows/ci.yml) builds these packages on every push to `main`; versioned downloads are published on the [Releases page](https://github.com/vahapogut/claude-add-model/releases). Claude Desktop and Claude Code were manually verified on Windows; the macOS and Linux builds still need client-session verification on those systems.
 
 ## Set up
 

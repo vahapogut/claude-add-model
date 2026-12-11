@@ -87,7 +87,7 @@ Model Bridge запускает шлюз на вашем компьютере, �
 
 ## Установка
 
-Готовый установщик пока не опубликован. Нужны Git и Node.js 22 или новее:
+Установщик можно скачать на странице [последнего релиза](https://github.com/vahapogut/claude-add-model/releases/latest). Для запуска из исходного кода нужны Git и Node.js 22 или новее:
 
 ```sh
 git clone https://github.com/vahapogut/claude-add-model.git

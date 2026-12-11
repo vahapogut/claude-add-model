@@ -87,7 +87,7 @@ Claude Desktop configuration को वास्तविक Windows installatio
 
 ## इंस्टॉल
 
-अभी installer प्रकाशित नहीं हुआ है। Git और Node.js 22 या नया चाहिए:
+Installer [नवीनतम release](https://github.com/vahapogut/claude-add-model/releases/latest) से डाउनलोड करें। Source से चलाने के लिए Git और Node.js 22 या नया चाहिए:
 
 ```sh
 git clone https://github.com/vahapogut/claude-add-model.git

@@ -87,7 +87,7 @@
 
 ## التثبيت
 
-لم يُنشر مُثبّت بعد. تحتاج إلى Git وNode.js 22 أو أحدث:
+نزّل المُثبّت من [أحدث إصدار](https://github.com/vahapogut/claude-add-model/releases/latest). للتشغيل من الشيفرة المصدرية تحتاج إلى Git وNode.js 22 أو أحدث:
 
 ```sh
 git clone https://github.com/vahapogut/claude-add-model.git

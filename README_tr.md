@@ -109,7 +109,7 @@ Claude Desktop'taki Code sekmesi, Desktop Sohbet ile aynı üçüncü taraf sağ
 
 ## Kurulum
 
-Model Bridge; Windows x64, macOS (Intel ve Apple Silicon için evrensel paket) ve Linux x64 için paket üretir. macOS paketi imzalanmamış ve noter onayından geçmemiştir; ilk açılışta Gatekeeper onayı gerekebilir ve uygulama imzalanıp noter onayından geçene kadar otomatik açılış güvenilir çalışmayabilir. Linux'ta API anahtarlarını güvenli kaydetmek için GNOME Keyring, KWallet veya uyumlu bir Secret Service çalışmalıdır. Electron güvensiz `basic_text` yedeklemesini bildirirse Model Bridge anahtar kaydetmeyi reddeder. `.deb`, `libsecret-1-0` bağımlılığını içerir; AppImage için bu kütüphaneyi ve bir keyring'i ayrıca kur.
+Sistemine uygun paketi [son sürümden](https://github.com/vahapogut/claude-add-model/releases/latest) indir. Model Bridge; Windows x64, macOS (Intel ve Apple Silicon için evrensel paket) ve Linux x64 için paket üretir. macOS paketi imzalanmamış ve noter onayından geçmemiştir; ilk açılışta Gatekeeper onayı gerekebilir ve uygulama imzalanıp noter onayından geçene kadar otomatik açılış güvenilir çalışmayabilir. Linux'ta API anahtarlarını güvenli kaydetmek için GNOME Keyring, KWallet veya uyumlu bir Secret Service çalışmalıdır. Electron güvensiz `basic_text` yedeklemesini bildirirse Model Bridge anahtar kaydetmeyi reddeder. `.deb`, `libsecret-1-0` bağımlılığını içerir; AppImage için bu kütüphaneyi ve bir keyring'i ayrıca kur.
 
 Kaynak koddan çalıştırmak için Git ve Node.js 22 veya üzeri gerekir:
 
@@ -129,7 +129,7 @@ Paketleri hedef işletim sisteminde oluştur:
 | macOS Intel + Apple Silicon | `npm run package:mac` | `release/` klasöründe evrensel `.dmg` ve `.zip` |
 | Linux x64 | `npm run package:linux` | `release/` klasöründe `.AppImage` ve Debian/Ubuntu `.deb` |
 
-[CI iş akışı](https://github.com/vahapogut/claude-add-model/actions/workflows/ci.yml) bu paketleri üretip 14 gün süreyle artifact olarak saklar. Henüz sürümlü GitHub Release yok. Claude Desktop ve Claude Code Windows'ta elle doğrulandı; macOS ve Linux'taki Claude oturumlarının bu sistemlerde ayrıca doğrulanması gerekiyor.
+[CI iş akışı](https://github.com/vahapogut/claude-add-model/actions/workflows/ci.yml) bu paketleri `main` dalına yapılan her push'ta üretir; sürümlü indirmeler [Releases sayfasında](https://github.com/vahapogut/claude-add-model/releases) yayınlanır. Claude Desktop ve Claude Code Windows'ta elle doğrulandı; macOS ve Linux'taki Claude oturumlarının bu sistemlerde ayrıca doğrulanması gerekiyor.
 
 ## Kullanım
 

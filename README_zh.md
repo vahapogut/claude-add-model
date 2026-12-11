@@ -87,7 +87,7 @@ Claude Desktop 配置已在真实 Windows 安装中验证。Claude Code CLI 已�
 
 ## 安装
 
-目前尚未发布安装程序。需要 Git 和 Node.js 22 或更高版本：
+可从[最新发布版本](https://github.com/vahapogut/claude-add-model/releases/latest)下载安装程序。如需从源码运行，需要 Git 和 Node.js 22 或更高版本：
 
 ```sh
 git clone https://github.com/vahapogut/claude-add-model.git
