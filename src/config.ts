@@ -75,6 +75,8 @@ export interface AppSettings {
   disableAutoModeChecks: boolean;
   disableToolSearch: boolean;
   liveDiscovery: boolean;
+  /** Ask GitHub for the latest release at start and once a day. */
+  checkForUpdates: boolean;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -83,7 +85,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   launchAtLogin: false,
   disableAutoModeChecks: true,
   disableToolSearch: true,
-  liveDiscovery: false
+  liveDiscovery: false,
+  checkForUpdates: true
 };
 
 export const DEFAULT_TIMEOUT_SEC = 600;

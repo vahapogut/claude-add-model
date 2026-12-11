@@ -9,6 +9,7 @@ import { secureStorageAvailable, secureStorageUnavailableMessage } from "./secur
 import { PROVIDERS } from "../providers";
 import { claudeCodeStatus, connectClaudeCode, disconnectClaudeCode, type ClaudeCodeTarget } from "../claude-code";
 import { UsageHistory } from "../usage";
+import { RELEASES_PAGE, UpdateChecker } from "../update";
 
 const GATEWAY_PORT = 4317;
 const MAX_LOG_ENTRIES = 300;
@@ -27,6 +28,13 @@ let settings: AppSettings = { ...DEFAULT_SETTINGS };
 let logs: RequestLogEntry[] = [];
 /** Totals per day and model. Unlike the request list above, these are kept between runs. */
 const usage = new UsageHistory(join(app.getPath("userData"), "usage.json"));
+/** Looks for a newer release at start and once a day while the setting is on. A test run points it at its own server. */
+const updates = new UpdateChecker({
+  currentVersion: APP_VERSION,
+  enabled: () => settings.checkForUpdates,
+  onChange: (status) => mainWindow?.webContents.send("update:status", status),
+  ...(process.env.MODEL_BRIDGE_UPDATE_URL ? { url: process.env.MODEL_BRIDGE_UPDATE_URL } : {})
+});
 let gatewayError = "";
 let isQuitting = false;
 let icon: NativeImage | null = null;
@@ -51,6 +59,7 @@ async function boot(): Promise<void> {
   createWindow(!process.argv.includes("--hidden") && !startedAtLogin);
   try { await applyLoginItem(); } catch (error) { console.error("Could not update the sign-in launch setting:", error); }
   app.on("activate", showWindow);
+  updates.start();
   if (!settings.autoStartGateway) return;
   try { if (listCandidates(await resolveEnabledProfiles()).length) await startGatewayNow(); }
   catch (error) { gatewayError = messageOf(error); pushStatus(); }
@@ -344,9 +353,18 @@ function registerIpc(): void {
 
   ipcMain.handle("settings:update", async (event, patch: unknown) => {
     assertTrusted(event);
+    const checkedBefore = settings.checkForUpdates;
     settings = await writeSettings(settings, patch);
     await applyLoginItem();
+    if (!checkedBefore && settings.checkForUpdates) void updates.check();
     return settings;
+  });
+
+  ipcMain.handle("update:status", (event) => { assertTrusted(event); return updates.current(); });
+  ipcMain.handle("update:check", (event) => { assertTrusted(event); return updates.check(); });
+  ipcMain.handle("update:open-release", async (event) => {
+    assertTrusted(event);
+    await shell.openExternal(updates.current().releaseUrl ?? RELEASES_PAGE);
   });
 
   ipcMain.handle("app:open-docs", async (event) => {

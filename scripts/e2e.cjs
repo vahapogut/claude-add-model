@@ -1,7 +1,7 @@
 // End-to-end run of the real app: its own data directory, demo providers, fake model servers on loopback.
 // Checks the window -> preload -> main -> gateway wiring and saves the README screenshots to assets/.
 // Usage: npm run e2e   (your saved providers and keys are never read or shown)
-const { app, BrowserWindow, dialog, safeStorage } = require("electron");
+const { app, BrowserWindow, dialog, safeStorage, shell } = require("electron");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const http = require("node:http");
@@ -31,6 +31,13 @@ for (const name of fs.readdirSync(os.tmpdir())) if (name.startsWith("model-bridg
 process.on("exit", () => removeQuietly(dataDir));
 
 const UP = 43995, GATEWAY = 4317;
+// The app asks the fake server below for the latest release, and no link opens in a real browser.
+const appVersion = require(path.join(root, "package.json")).version;
+const release = { status: 200, tag: `v${appVersion}`, hits: 0 };
+process.env.MODEL_BRIDGE_UPDATE_URL = `http://127.0.0.1:${UP}/releases/latest`;
+const opened = [];
+const openLink = async (url) => { opened.push(url); };
+shell.openExternal = openLink;
 const failures = [];
 const check = async (name, fn) => { try { await fn(); console.log(`  ok  ${name}`); } catch (error) { failures.push(name); console.error(`FAIL  ${name}\n      ${error.message}`); } };
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -42,6 +49,7 @@ const fake = http.createServer((req, res) => {
   req.on("end", async () => {
     const body = raw ? JSON.parse(raw) : {};
     const json = (status, value) => { res.writeHead(status, { "content-type": "application/json" }); res.end(JSON.stringify(value)); };
+    if (req.url === "/releases/latest") { release.hits++; return release.status === 200 ? json(200, { tag_name: release.tag, html_url: `https://github.com/vahapogut/claude-add-model/releases/tag/${release.tag}` }) : json(release.status, { message: "Server Error" }); }
     if (req.method === "GET") return json(200, { data: ["qwen3-coder:30b", "deepseek-r1:32b", "llava:13b", "gemma3:27b", "codestral:22b", "llama3.3:70b", "mistral-small3.2:24b", "phi4:14b"].map((id) => ({ id })) });
     await wait(180 + Math.floor(Math.random() * 520));
     if (body.model === "phi4-mini") return json(404, { error: { message: "model 'phi4-mini' not found, try pulling it first" } });
@@ -107,6 +115,12 @@ async function run() {
     assert.equal(await text("#page-title"), "Dashboard");
     assert.equal(await text("#status-text"), "Stopped");
     assert.equal(await page("return document.getElementById('picker-empty').classList.contains('hidden');"), false);
+  });
+  const hiddenParts = (...ids) => page(`return ${JSON.stringify(ids)}.map((id) => document.getElementById(id).classList.contains("hidden"));`);
+  await check("the app looks for a new version when it opens and finds none", async () => {
+    await until("document.getElementById('update-state').textContent.startsWith('Up to date')", "the first update check");
+    assert.equal(release.hits, 1);
+    assert.deepEqual(await hiddenParts("update-badge", "open-release"), [true, true]);
   });
   await check("a provider can be added from its window before it has any model", async () => {
     await tab("providers"); await click("#add-provider");
@@ -304,6 +318,36 @@ async function run() {
     await until("document.getElementById('claude-code-state').textContent === 'Not connected'", "Claude Code to show as not connected");
     assert.deepEqual(JSON.parse(fs.readFileSync(claudeCodeSettings, "utf8")), {});
     assert.equal(await page("return document.getElementById('disconnect-claude-code').disabled;"), true);
+  });
+  await check("a newer release shows a notice with a link to its page", async () => {
+    release.tag = "v99.1.0";
+    await tab("settings"); await click("#check-update");
+    await until("document.getElementById('update-state').textContent.includes('99.1.0')", "the newer version to be shown");
+    assert.deepEqual(await hiddenParts("update-badge", "open-release"), [false, false]);
+    assert.equal(shell.openExternal, openLink, "links must not open in a real browser during this run");
+    await click("#open-release");
+    for (let i = 0; i < 40 && !opened.length; i++) await wait(50);
+    assert.deepEqual(opened, ["https://github.com/vahapogut/claude-add-model/releases/tag/v99.1.0"]);
+  });
+  await check("a check that fails says why and keeps the notice", async () => {
+    release.status = 500;
+    await click("#check-update");
+    await until("document.getElementById('update-state').textContent.includes('status 500')", "the failed check to be shown");
+    assert.match(await text("#update-state"), /99\.1\.0/);
+    assert.deepEqual(await hiddenParts("update-badge"), [false]);
+  });
+  await check("with automatic checks off a manual check still works, and turning them on checks at once", async () => {
+    const saved = () => JSON.parse(fs.readFileSync(path.join(dataDir, "settings.json"), "utf8")).checkForUpdates;
+    Object.assign(release, { status: 200, tag: `v${appVersion}` });
+    await click("[data-setting=checkForUpdates]"); await wait(300);
+    assert.equal(saved(), false);
+    await click("#check-update");
+    await until("document.getElementById('update-state').textContent.startsWith('Up to date')", "the check to find no newer version");
+    assert.deepEqual(await hiddenParts("update-badge", "open-release"), [true, true]);
+    const hits = release.hits;
+    await click("[data-setting=checkForUpdates]");
+    for (let i = 0; i < 40 && release.hits === hits; i++) await wait(100);
+    assert.deepEqual([release.hits, saved()], [hits + 1, true]);
   });
   await check("settings are saved and survive a reload", async () => {
     await click("[data-setting=liveDiscovery]"); await wait(300);

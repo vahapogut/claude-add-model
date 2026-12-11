@@ -1,5 +1,6 @@
 // Smoke check: runs the built gateway against fake providers on loopback,
-// and the Claude Code settings writer and the usage history against a temporary folder.
+// the Claude Code settings writer and the usage history against a temporary folder,
+// and the update check against a fake release server.
 // Usage: npm run smoke
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -426,6 +427,122 @@ const lastSeen = () => seen[seen.length - 1];
   });
   fs.rmSync(sandbox, { recursive: true, force: true });
 
+  // ---------- update check ----------
+  const update = () => require(path.join(__dirname, "..", "dist", "update.js"));
+  const releasesPage = "https://github.com/vahapogut/claude-add-model/releases";
+  const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const settle = async (done, what) => { for (let i = 0; i < 100; i++) { if (done()) return; await pause(50); } throw new Error(`Timed out waiting for ${what}.`); };
+  const release = { status: 200, body: {}, delayMs: 0, hits: 0, requests: [] };
+  const answer = (tag, url = `${releasesPage}/tag/${tag}`) => Object.assign(release, { status: 200, body: { tag_name: tag, html_url: url }, delayMs: 0 });
+  const releases = http.createServer((req, res) => {
+    release.hits++; release.requests.push({ method: req.method, headers: req.headers });
+    const { status, body } = release;
+    setTimeout(() => { if (res.socket.destroyed) return; res.writeHead(status, { "content-type": "application/json" }); res.end(typeof body === "string" ? body : JSON.stringify(body)); }, release.delayMs);
+  });
+  await new Promise((resolve) => releases.listen(0, "127.0.0.1", resolve));
+  const releaseApi = `http://127.0.0.1:${releases.address().port}/releases/latest`;
+  const latest = (currentVersion, options = {}) => update().checkForUpdate({ currentVersion, url: releaseApi, ...options });
+  const checker = (options = {}) => new (update().UpdateChecker)({ currentVersion: "0.2.1", url: releaseApi, enabled: () => true, ...options });
+
+  await check("update: versions compare by number, and a pre-release comes before its release", async () => {
+    const { compareVersions } = update();
+    const order = (a, b) => Math.sign(compareVersions(a, b));
+    assert.deepEqual([order("0.2.1", "0.3.0"), order("0.10.0", "0.9.9"), order("v1.0.0", "1.0.0"), order("1.0.0-beta.1", "1.0.0"), order("1.0.0-beta.10", "1.0.0-beta.2"), order("1.0.0", "1.0.0+build.5")], [-1, 1, 0, -1, 1, 0]);
+    assert.throws(() => compareVersions("nightly", "1.0.0"));
+  });
+  await check("update: a newer release is reported with its version and its page", async () => {
+    answer("v0.3.0");
+    const status = await latest("0.2.1");
+    assert.deepEqual([status.currentVersion, status.available, status.latestVersion, status.releaseUrl, status.error], ["0.2.1", true, "0.3.0", `${releasesPage}/tag/v0.3.0`, undefined]);
+    assert.ok(Math.abs(Date.now() - Date.parse(status.checkedAt)) < 5000);
+  });
+  await check("update: the same release, or an older one, is not reported", async () => {
+    answer("v0.2.1");
+    const same = await latest("0.2.1");
+    assert.deepEqual([same.available, same.latestVersion, same.error, (await latest("0.4.0")).available], [false, "0.2.1", undefined, false]);
+  });
+  await check("update: a link that is not the project's release page is replaced by that page", async () => {
+    for (const url of ["https://example.com/download", `${releasesPage}/../../../evil/releases`, `${releasesPage}@example.com/`, "javascript:alert(1)", 42]) {
+      answer("v0.3.0", url);
+      const status = await latest("0.2.1");
+      assert.deepEqual([status.available, status.releaseUrl], [true, releasesPage], String(url));
+    }
+  });
+  await check("update: the request names the app only, not its version or this computer", async () => {
+    answer("v0.3.0"); release.requests.length = 0;
+    await latest("0.2.1");
+    const [{ method, headers }] = release.requests;
+    assert.deepEqual([method, headers["user-agent"], headers.accept, headers.authorization, headers.cookie], ["GET", "Model-Bridge", "application/vnd.github+json", undefined, undefined]);
+    assert.equal(JSON.stringify(headers).includes("0.2.1"), false);
+  });
+  await check("update: a failed check says why and reports no update", async () => {
+    const failure = async (status, body) => { Object.assign(release, { status, body, delayMs: 0 }); const result = await latest("0.2.1"); assert.equal(result.available, false); assert.ok(result.checkedAt); return result.error; };
+    assert.match(await failure(404, { message: "Not Found" }), /No release/);
+    assert.match(await failure(403, { message: "API rate limit exceeded" }), /limiting requests/);
+    assert.match(await failure(429, {}), /limiting requests/);
+    assert.match(await failure(500, {}), /status 500/);
+    assert.match(await failure(200, "<html>not json</html>"), /could not be read/);
+    assert.match(await failure(200, { tag_name: "nightly" }), /could not be read/);
+    assert.match(await failure(200, []), /could not be read/);
+    const gone = http.createServer();
+    await new Promise((resolve) => gone.listen(0, "127.0.0.1", resolve));
+    const closedPort = gone.address().port;
+    await new Promise((resolve) => gone.close(resolve));
+    const unreachable = await update().checkForUpdate({ currentVersion: "0.2.1", url: `http://127.0.0.1:${closedPort}/releases/latest` });
+    assert.deepEqual([unreachable.available, unreachable.error], [false, "GitHub could not be reached."]);
+  });
+  await check("update: a server that does not answer is given up on", async () => {
+    answer("v0.3.0"); release.delayMs = 1200;
+    const started = Date.now();
+    const status = await latest("0.2.1", { timeoutMs: 150 });
+    release.delayMs = 0;
+    assert.deepEqual([status.available, status.error], [false, "GitHub did not answer in time."]);
+    assert.ok(Date.now() - started < 1000, "the check should stop at its time limit");
+  });
+  await check("update: with automatic checks off, nothing is asked until a manual check", async () => {
+    answer("v0.3.0"); release.hits = 0;
+    const changes = [];
+    const updates = checker({ enabled: () => false, onChange: (status) => changes.push(status) });
+    updates.start();
+    await pause(200);
+    assert.deepEqual([release.hits, updates.current().available, updates.current().checkedAt], [0, false, undefined]);
+    const status = await updates.check();
+    updates.stop();
+    assert.deepEqual([release.hits, status.available, updates.current().latestVersion, changes.length], [1, true, "0.3.0", 1]);
+  });
+  await check("update: with automatic checks on, starting asks at once, then again on every interval until stopped", async () => {
+    answer("v0.3.0"); release.hits = 0;
+    const changes = [];
+    const updates = checker({ intervalMs: 40, onChange: (status) => changes.push(status) });
+    updates.start();
+    await settle(() => changes.length >= 3, "three checks");
+    updates.stop();
+    assert.deepEqual([changes[0].available, changes[0].latestVersion], [true, "0.3.0"]);
+    await pause(150);
+    const hits = release.hits;
+    await pause(200);
+    assert.equal(release.hits, hits, "no request after stop()");
+  });
+  await check("update: checks asked for at the same time share one request", async () => {
+    answer("v0.3.0"); release.delayMs = 120; release.hits = 0;
+    const updates = checker({ enabled: () => false });
+    const [first, second] = await Promise.all([updates.check(), updates.check()]);
+    release.delayMs = 0;
+    assert.deepEqual([release.hits, first.latestVersion, second.latestVersion], [1, "0.3.0", "0.3.0"]);
+  });
+  await check("update: a failed check keeps the newer version that was already found", async () => {
+    answer("v0.3.0");
+    const updates = checker({ enabled: () => false });
+    await updates.check();
+    Object.assign(release, { status: 500, body: {} });
+    const status = await updates.check();
+    assert.deepEqual([status.available, status.latestVersion, status.releaseUrl, /status 500/.test(status.error)], [true, "0.3.0", `${releasesPage}/tag/v0.3.0`, true]);
+    answer("v0.3.0");
+    assert.equal((await updates.check()).error, undefined);
+  });
+
+  releases.closeAllConnections();
+  releases.close();
   await gateway.close();
   upstream.close();
   console.log(`\n${passed} checks passed${process.exitCode ? ", some failed" : ""}.`);

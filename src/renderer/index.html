@@ -49,6 +49,7 @@
     <button class="nav-item" data-tab="settings" type="button">
       <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
       <span>Settings</span>
+      <span class="badge hidden" id="update-badge">New</span>
     </button>
   </nav>
   <div class="sidebar-footer">
@@ -311,10 +312,14 @@
 
     <section class="section" id="sec-settings">
       <div class="form-section">
-        <div class="section-head"><div><h3>Keeping the gateway available</h3><p>Claude Desktop can only answer while the gateway runs.</p></div></div>
+        <div class="section-head"><div><h3>Keeping the gateway available</h3><p>Claude Desktop can only answer while the gateway runs. The gateway listens on this computer only.</p></div></div>
         <label class="setting"><span class="switch"><input type="checkbox" data-setting="autoStartGateway" /><span class="switch-track"></span></span><span class="setting-copy"><b>Start the gateway when Model Bridge opens</b></span></label>
         <label class="setting"><span class="switch"><input type="checkbox" data-setting="minimizeToTray" /><span class="switch-track"></span></span><span class="setting-copy"><b>Keep running in the tray when the window is closed</b><small>Applies while the gateway is running. Quit from the tray icon.</small></span></label>
         <label class="setting"><span class="switch"><input type="checkbox" data-setting="launchAtLogin" /><span class="switch-track"></span></span><span class="setting-copy"><b>Open Model Bridge when you sign in</b><small id="login-hint">It opens in the tray.</small></span></label>
+      </div>
+      <div class="form-section">
+        <div class="section-head"><div><h3>Updates</h3><p>Model Bridge only tells you about a new version. It never downloads or installs one.</p></div></div>
+        <label class="setting"><span class="switch"><input type="checkbox" data-setting="checkForUpdates" /><span class="switch-track"></span></span><span class="setting-copy"><b>Check for a new version automatically</b><small>Asks GitHub for the latest release when Model Bridge opens and once a day after that. Nothing about you, your providers, or your usage is sent.</small></span></label>
       </div>
       <div class="config-row">
         <div class="info-card">
@@ -325,7 +330,11 @@
         <div class="info-card">
           <div class="ic-label">Version</div>
           <div class="ic-value" id="app-version">–</div>
-          <div class="ic-sub">The gateway listens on this computer only.</div>
+          <div class="ic-sub" id="update-state">Not checked for a new version yet.</div>
+          <div class="btn-row">
+            <button class="btn btn-sm" id="check-update" type="button">Check now</button>
+            <button class="btn btn-sm btn-primary hidden" id="open-release" type="button">Open release page</button>
+          </div>
         </div>
       </div>
     </section>

@@ -407,7 +407,7 @@ input[type="search"]::-webkit-search-cancel-button { display: none; }
 .steps p b { color: var(--text); font-weight: 600; }
 .steps p.muted { margin-top: 6px; color: var(--text3); }
 .steps .btn { margin-top: 10px; }
-.steps .btn-row { margin-top: 10px; }
+.steps .btn-row, .info-card .btn-row { margin-top: 10px; }
 .steps .btn-row .btn { margin-top: 0; }
 
 /* ─── Modals ─── */

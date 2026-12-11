@@ -10,7 +10,7 @@ const USAGE_DAYS = { today: 1, week: 7, month: 30 }; // "all" has no limit
 const USAGE_COUNTS = ["requests", "errors", "inputTokens", "cacheReadTokens", "cacheWriteTokens", "outputTokens"];
 const emptyUsage = () => Object.fromEntries(USAGE_COUNTS.map((field) => [field, 0]));
 
-const state = { usage: [], profiles: [], presets: [], logs: [], settings: {}, isRunning: false, gatewayError: "", keyStorageAvailable: false, port: 4317, launchAtLoginAvailable: false, claudeCode: { connected: false, settingsPath: "" } };
+const state = { update: { available: false }, usage: [], profiles: [], presets: [], logs: [], settings: {}, isRunning: false, gatewayError: "", keyStorageAvailable: false, port: 4317, launchAtLoginAvailable: false, claudeCode: { connected: false, settingsPath: "" } };
 const testResults = new Map(); // alias -> { ok, text }
 const testing = new Set(); // aliases with a test in flight
 const picked = new Set(); // provider model IDs ticked in the fetch list
@@ -317,6 +317,27 @@ function renderSettings() {
   $("storage-warning").classList.toggle("hidden", state.keyStorageAvailable);
 }
 
+/** Shows the result of the last update check, and says so once when a newer version is first found. */
+function applyUpdate(update) {
+  const isNew = update.available && update.latestVersion !== state.update.latestVersion;
+  state.update = update;
+  $("update-badge").classList.toggle("hidden", !update.available);
+  $("open-release").classList.toggle("hidden", !update.available);
+  const checked = update.checkedAt ? new Date(update.checkedAt).toLocaleString("en-US", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }) : "";
+  $("update-state").textContent = update.available ? `Version ${update.latestVersion} is available.${update.error ? ` The last check failed: ${update.error}` : ""}`
+    : update.error ? `Could not check for a new version. ${update.error}`
+    : checked ? `Up to date. Last checked ${checked}.` : "Not checked for a new version yet.";
+  if (isNew) notify(`Model Bridge ${update.latestVersion} is available. Open Settings to see it.`);
+}
+async function checkForUpdate() {
+  const control = $("check-update"); control.disabled = true;
+  try {
+    const update = await api.checkForUpdate();
+    applyUpdate(update);
+    notify(update.error ? `Could not check for a new version. ${update.error}` : update.available ? `Model Bridge ${update.latestVersion} is available.` : "Model Bridge is up to date.", Boolean(update.error));
+  } finally { control.disabled = false; }
+}
+
 function renderAll() { renderStatus(); renderDashboard(); renderModels(); renderProviders(); renderRequests(); renderUsage(); }
 
 // ---------- provider window ----------
@@ -476,11 +497,11 @@ async function disconnectClaudeCode() {
   notify(result.changed ? "Disconnected Claude Code CLI/IDE from Model Bridge. Restart the CLI or IDE session." : "Claude Code CLI/IDE was not connected to Model Bridge.");
 }
 async function refresh() {
-  const [app, presets, logs, claudeCode, usage] = await Promise.all([api.getState(), api.getPresets(), api.listLog(), api.getClaudeCodeStatus(), api.listUsage()]);
+  const [app, presets, logs, claudeCode, usage, update] = await Promise.all([api.getState(), api.getPresets(), api.listLog(), api.getClaudeCodeStatus(), api.listUsage(), api.getUpdateStatus()]);
   Object.assign(state, { usage, claudeCode, profiles: app.profiles, presets, logs, settings: app.settings, isRunning: app.isRunning, gatewayError: app.gatewayError || "", keyStorageAvailable: app.keyStorageAvailable, port: app.port, launchAtLoginAvailable: app.launchAtLoginAvailable === true });
   $("p-preset").replaceChildren(...presets.map((preset) => h("option", { value: preset.id, text: preset.label })));
   $("app-version").textContent = `Model Bridge ${app.version}`;
-  renderSettings(); renderClaudeCode(); renderAll();
+  renderSettings(); renderClaudeCode(); renderAll(); applyUpdate(update);
 }
 
 for (const item of document.querySelectorAll(".nav-item")) item.addEventListener("click", () => setTab(item.dataset.tab));
@@ -564,5 +585,8 @@ api.onLog((entry) => {
   state.logs.unshift(entry); if (state.logs.length > 300) state.logs.length = 300; renderDashboard(); renderRequests();
   if ($("sec-usage").classList.contains("active")) guard(refreshUsage)();
 });
+$("check-update").addEventListener("click", guard(checkForUpdate));
+$("open-release").addEventListener("click", guard(() => api.openReleasePage()));
+api.onUpdate(applyUpdate);
 api.onStatus((status) => { state.isRunning = status.isRunning; state.gatewayError = status.error || ""; renderStatus(); });
 refresh().catch((error) => notify(error.message || "Saved providers could not be loaded.", true));

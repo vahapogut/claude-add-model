@@ -31,11 +31,15 @@ contextBridge.exposeInMainWorld("modelBridge", {
   listUsage: () => call("usage:list"),
   clearUsage: () => call("usage:clear"),
   updateSettings: (patch) => call("settings:update", patch),
+  getUpdateStatus: () => call("update:status"),
+  checkForUpdate: () => call("update:check"),
+  openReleasePage: () => call("update:open-release"),
   openDocs: () => call("app:open-docs"),
   openClaudeCodeDocs: () => call("app:open-claude-code-docs"),
   minimize: () => call("window:minimize"),
   toggleMaximize: () => call("window:toggle-maximize"),
   close: () => call("window:close"),
   onLog: subscribe("log:entry"),
-  onStatus: subscribe("gateway:status")
+  onStatus: subscribe("gateway:status"),
+  onUpdate: subscribe("update:status")
 });

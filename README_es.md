@@ -39,6 +39,7 @@ Este proyecto es independiente, no está afiliado a Anthropic ni cuenta con su r
 | Reintentos y alternativas | Reintenta errores de red, límites de velocidad y errores del servidor; puede probar hasta tres modelos alternativos antes de que empiece la respuesta. |
 | Panel | Consulta solicitudes, tokens, duración y errores; las últimas 300 solicitudes solo se guardan en memoria. |
 | Uso y coste estimado | Totales por día y modelo (solicitudes, errores y tokens) guardados en tu equipo durante 365 días. Con los precios del modelo se muestra un coste estimado. Nunca se guardan los mensajes ni las respuestas. |
+| Aviso de actualización | Comprueba en GitHub si hay una versión más reciente al abrir la app y una vez al día, y lo indica en **Settings** con un enlace a la página de la versión. Nunca descarga ni instala nada, y la comprobación se puede desactivar. |
 | Proveedores preconfigurados | 36 opciones locales y alojadas. Admite Anthropic Messages, OpenAI Chat Completions, OpenAI Responses y Gemini `generateContent`. |
 | Ejecución en segundo plano | El gateway puede iniciarse con la aplicación, permanecer en la bandeja y abrirse al iniciar sesión. |
 

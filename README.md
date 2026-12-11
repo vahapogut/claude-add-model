@@ -58,6 +58,7 @@ It is the sister project of [antigravity-add-model](https://github.com/vahapogut
 | **Dashboard and requests** | Totals for requests, tokens, median duration, and errors, plus the latest 300 requests with result, duration, token counts, retries, and fallbacks. Kept in memory only. |
 | **Usage and estimated cost** | Requests, errors, and input, cached, and output tokens for each day and model, kept on your computer for 365 days. Set a model's prices to see an estimated cost. Prompts and answers are never stored. |
 | **Runs in the background** | The gateway can start with the app, keep running in the tray, and open when you sign in. |
+| **Update notice** | Checks GitHub for a newer release when the app opens and once a day, and shows a notice in **Settings** with a link to the release page. It never downloads or installs anything, and the check can be turned off. |
 | **36 presets** | Hosted and local providers with the URL, format, and authentication filled in. All three stay editable. |
 | **Four API formats** | Anthropic Messages, OpenAI Chat Completions, OpenAI Responses, and Google Gemini `generateContent`. |
 
@@ -115,6 +116,8 @@ The Code tab in Claude Desktop uses the same third-party provider configuration 
 ## Installation
 
 Download the package for your system from the [latest release](https://github.com/vahapogut/claude-add-model/releases/latest). Model Bridge builds packages for Windows x64, macOS (universal for Intel and Apple Silicon), and Linux x64. The macOS build is unsigned and not notarized, so Gatekeeper may ask you to approve it on first launch; automatic launch may not work reliably until the app is signed and notarized. Linux needs a working Secret Service keyring such as GNOME Keyring or KWallet to save provider keys securely; Model Bridge refuses to save keys when Electron reports its insecure `basic_text` fallback. The `.deb` includes `libsecret-1-0`; AppImage users must install it and a keyring themselves.
+
+Model Bridge tells you in **Settings** when a newer release is out. To update, download the new package from the release page.
 
 To run from source, install Git and Node.js 22 or newer, then run:
 
@@ -225,6 +228,7 @@ A preset is a starting point, not an allowlist. Any server that speaks one of th
 - The exported file contains the gateway key. Keep it private.
 - The Claude Code CLI/IDE user settings file contains the gateway key in plain text while connected. Keep it private. **Disconnect** removes the key from that file.
 - Usage totals are saved unencrypted in `usage.json` in the app's data folder. They hold dates, provider and model names, counts, and estimated cost, never prompts or answers. **Clear history** on the **Usage** page empties the file.
+- With **Check for a new version automatically** on (the default), Model Bridge asks GitHub's API for the latest release when it opens and once a day. The request carries no version, identifier, or data about your providers and usage; GitHub sees your IP address, as with any request. Nothing is downloaded or installed, and the link in the notice only ever opens this project's release pages. Turn the check off in **Settings**.
 - The window loads no remote content and has no network access of its own.
 
 ## Development
