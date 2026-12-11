@@ -3,7 +3,7 @@
 const assert = require("node:assert/strict");
 const http = require("node:http");
 const path = require("node:path");
-const { startGateway } = require(path.join(__dirname, "..", "dist", "gateway.js"));
+const { startGateway, desktopGatewayModelId } = require(path.join(__dirname, "..", "dist", "gateway.js"));
 
 const GW = 43991, UP = 43992, TOKEN = "smoke-token";
 const seen = [];
@@ -107,11 +107,16 @@ const lastSeen = () => seen[seen.length - 1];
     assert.equal((await call("/v1/models", null, { "x-api-key": TOKEN })).status, 200);
   });
   await check("lists enabled routes from every enabled provider", async () => {
+    // Claude Desktop rejects IDs that do not look like Claude models, so every route is listed under a stable hashed ID.
+    const desktopId = (profileId, alias) => desktopGatewayModelId(profileId, { desktopModelId: alias });
+    const routes = [["p1", "oa-plain"], ["p1", "oa-nousage"], ["p1", "oa-flaky"], ["p1", "oa-down"], ["p1", "oa-overflow"], ["p2", "gm-pro"], ["p3", "rs-gpt"], ["p4", "an-sonnet"], ["p4", "an-err"]];
     const { json } = await call("/v1/models?limit=1000");
     const ids = json.data.map((model) => model.id);
-    assert.deepEqual(ids, ["oa-plain", "oa-nousage", "oa-flaky", "oa-down", "oa-overflow", "gm-pro", "rs-gpt", "an-sonnet", "an-err"]);
+    assert.deepEqual(ids, routes.map(([profileId, alias]) => desktopId(profileId, alias)));
+    assert.ok(ids.every((id) => /^claude-[0-9a-f]{16}$/.test(id)), "Every listed ID must look like a Claude model ID.");
+    assert.equal(new Set(ids).size, ids.length);
     assert.equal(json.data[0].display_name, "Plain One");
-    assert.equal(json.data.find((model) => model.id === "gm-pro").supports_1m, true);
+    assert.equal(json.data.find((model) => model.id === desktopId("p2", "gm-pro")).supports_1m, true);
   });
   await check("answers 404 for a model that is not routed", async () => {
     assert.equal((await call("/v1/messages", request("hidden", false))).status, 404);
