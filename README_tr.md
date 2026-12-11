@@ -56,6 +56,7 @@ Aynı işi Google Antigravity için yapan [antigravity-add-model](https://github
 | **Yeniden deneme ve yedek model** | Ağ hataları, hız sınırları ve sunucu hataları yeniden denenir. Bir model yanıt vermeye başlamadan hata vermeyi sürdürürse, sırayla en çok üç yedek model denenir. Yedekler başka sağlayıcıdan olabilir. |
 | **İstek ayarları** | Her sağlayıcı için ek istek başlıkları, yanıt bekleme süresi ve yeniden deneme sayısı. |
 | **Pano ve istekler** | İstek, token, ortanca süre ve hata toplamları ile son 300 istek: sonuç, süre, token sayıları, yeniden denemeler ve yedek model kullanımı. Yalnızca bellekte tutulur. |
+| **Kullanım ve tahmini maliyet** | Her gün ve model için istek, hata ve girdi, önbellekten okunan girdi ve çıktı token sayıları; bilgisayarında 365 gün saklanır. Modele fiyat girersen tahmini maliyeti de gösterir. İstemler ve yanıtlar hiçbir zaman saklanmaz. |
 | **Arka planda çalışma** | Gateway uygulamayla birlikte başlayabilir, sistem tepsisinde çalışmayı sürdürebilir ve oturum açıldığında açılabilir. |
 | **36 hazır ayar** | Barındırılan ve yerel sağlayıcılar için URL, biçim ve kimlik doğrulama dolu gelir. Üçü de düzenlenebilir. |
 | **Dört API biçimi** | Anthropic Messages, OpenAI Chat Completions, OpenAI Responses ve Google Gemini `generateContent`. |

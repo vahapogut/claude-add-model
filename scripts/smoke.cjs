@@ -1,5 +1,5 @@
 // Smoke check: runs the built gateway against fake providers on loopback,
-// and the Claude Code settings writer against a temporary folder.
+// and the Claude Code settings writer and the usage history against a temporary folder.
 // Usage: npm run smoke
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -56,7 +56,7 @@ const upstream = http.createServer((req, res) => {
     if (req.url.startsWith("/an/")) {
       if (body.model === "an-err") return json(429, { type: "error", error: { type: "rate_limit_error", message: "slow down" } }, { "retry-after": "7" });
       return sse([
-        data({ type: "message_start", message: { id: "msg_1", model: body.model, usage: { input_tokens: 21, output_tokens: 1 } } }, "message_start"),
+        data({ type: "message_start", message: { id: "msg_1", model: body.model, usage: { input_tokens: 21, cache_creation_input_tokens: 300, cache_read_input_tokens: 4000, output_tokens: 1 } } }, "message_start"),
         data({ type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 17 } }, "message_delta"),
         data({ type: "message_stop" }, "message_stop")
       ]);
@@ -68,10 +68,10 @@ const upstream = http.createServer((req, res) => {
 const route = (alias, upstreamModel, extra = {}) => ({ desktopModelId: alias, upstreamModelId: upstreamModel, behavesAs: "claude-sonnet-5", enabled: true, ...extra });
 const profiles = [
   { secret: "sk-up", profile: { id: "p1", providerId: "custom", label: "Chat", apiFormat: "openai", auth: "bearer", enabled: true, upstreamBaseUrl: `http://127.0.0.1:${UP}/oa/v1`, headers: { "X-Team": "blue" },
-      models: [route("oa-plain", "plain", { displayName: "Plain One" }), route("oa-nousage", "no-usage-opt"), route("oa-flaky", "flaky"), route("oa-down", "down", { fallbacks: ["gm-pro"] }), route("oa-overflow", "overflow"), route("oa-off", "plain", { enabled: false })] } },
+      models: [route("oa-plain", "plain", { displayName: "Plain One", inputPrice: 2, outputPrice: 10, cachedInputPrice: 0.5 }), route("oa-nousage", "no-usage-opt"), route("oa-flaky", "flaky"), route("oa-down", "down", { fallbacks: ["gm-pro"] }), route("oa-overflow", "overflow"), route("oa-off", "plain", { enabled: false })] } },
   { secret: "g-key", profile: { id: "p2", providerId: "google", label: "Gemini", apiFormat: "google", auth: "google-api-key", enabled: true, upstreamBaseUrl: `http://127.0.0.1:${UP}/gm`, models: [route("gm-pro", "gemini-3-pro", { supports1m: true })] } },
   { secret: "r-key", profile: { id: "p3", providerId: "openai", label: "Responses", apiFormat: "responses", auth: "bearer", enabled: true, upstreamBaseUrl: `http://127.0.0.1:${UP}/rs/v1`, models: [route("rs-gpt", "gpt-5-codex")] } },
-  { secret: "a-key", profile: { id: "p4", providerId: "anthropic", label: "Native", apiFormat: "anthropic", auth: "x-api-key", enabled: true, maxRetries: 0, upstreamBaseUrl: `http://127.0.0.1:${UP}/an`, models: [route("an-sonnet", "claude-x"), route("an-err", "an-err")] } },
+  { secret: "a-key", profile: { id: "p4", providerId: "anthropic", label: "Native", apiFormat: "anthropic", auth: "x-api-key", enabled: true, maxRetries: 0, upstreamBaseUrl: `http://127.0.0.1:${UP}/an`, models: [route("an-sonnet", "claude-x", { inputPrice: 3, outputPrice: 15, cachedInputPrice: 0.3 }), route("an-err", "an-err", { inputPrice: 3, outputPrice: 15 })] } },
   { profile: { id: "p5", providerId: "custom", label: "Disabled", apiFormat: "openai", auth: "none", enabled: false, upstreamBaseUrl: `http://127.0.0.1:${UP}/oa/v1`, models: [route("hidden", "plain")] } }
 ];
 
@@ -239,6 +239,30 @@ const lastSeen = () => seen[seen.length - 1];
     profiles[4].profile.enabled = false;
   });
 
+  // ---------- usage and cost on each logged request ----------
+  await check("usage: a request logs cached tokens and an estimated cost from the model's prices", async () => {
+    await call("/v1/messages", request("oa-plain", false));
+    const entry = logs[logs.length - 1];
+    assert.deepEqual([entry.inputTokens, entry.cacheReadTokens, entry.cacheWriteTokens, entry.outputTokens], [11, 100, 0, 3]);
+    assert.equal(entry.cost.toFixed(9), "0.000102000"); // (11 x 2 + 100 x 0.5 + 3 x 10) / 1,000,000
+  });
+  await check("usage: an Anthropic-format answer logs cache reads and cache writes", async () => {
+    await call("/v1/messages", request("an-sonnet", true));
+    const entry = logs[logs.length - 1];
+    assert.deepEqual([entry.inputTokens, entry.cacheReadTokens, entry.cacheWriteTokens, entry.outputTokens], [21, 4000, 300, 17]);
+    assert.equal(entry.cost.toFixed(9), "0.002418000"); // ((21 + 300) x 3 + 4000 x 0.3 + 17 x 15) / 1,000,000
+  });
+  await check("usage: a model without prices logs no cost", async () => {
+    await call("/v1/messages", request("rs-gpt", true));
+    const entry = logs[logs.length - 1];
+    assert.deepEqual([entry.model, entry.status, "cost" in entry], ["rs-gpt", 200, false]);
+  });
+  await check("usage: a failed request logs no cost even when the model has prices", async () => {
+    await call("/v1/messages", request("an-err", false));
+    const entry = logs[logs.length - 1];
+    assert.deepEqual([entry.model, entry.status, "cost" in entry], ["an-err", 429, false]);
+  });
+
   // ---------- Claude Code settings file ----------
   const claudeCode = () => require(path.join(__dirname, "..", "dist", "claude-code.js"));
   const BASE = "http://127.0.0.1:4317";
@@ -323,6 +347,82 @@ const lastSeen = () => seen[seen.length - 1];
     assert.deepEqual(await status(target), { connected: true });
     await disconnect(target);
     assert.deepEqual(await status(target), { connected: false });
+  });
+  // ---------- usage history file ----------
+  const usage = () => require(path.join(__dirname, "..", "dist", "usage.js"));
+  const history = (name, options) => new (usage().UsageHistory)(path.join(sandbox, `${name}.json`), options);
+  const savedRows = (name) => JSON.parse(fs.readFileSync(path.join(sandbox, `${name}.json`), "utf8")).rows;
+  const at = (daysAgo) => { const date = new Date(); date.setDate(date.getDate() - daysAgo); date.setHours(12, 0, 0, 0); return date.toISOString(); };
+  const day = (daysAgo) => { const date = new Date(at(daysAgo)); return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`; };
+  const served = (extra = {}) => ({ id: "r", time: at(0), model: "kimi", provider: "OpenRouter", upstreamModel: "moonshotai/kimi-k2", format: "openai", stream: true, status: 200, durationMs: 900, inputTokens: 1000, outputTokens: 200, cacheReadTokens: 5000, cacheWriteTokens: 0, attempts: 1, ...extra });
+  const failedRequest = (status) => served({ status, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0 });
+
+  await check("usage: requests for one model on one day add up", async () => {
+    const totals = history("sum");
+    totals.record(served({ cost: 0.01 }));
+    totals.record(served({ cost: 0.02, inputTokens: 500, outputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 40 }));
+    const rows = totals.rows();
+    assert.equal(rows.length, 1);
+    assert.deepEqual({ ...rows[0], cost: rows[0].cost.toFixed(4) }, { day: day(0), provider: "OpenRouter", model: "kimi", requests: 2, errors: 0, inputTokens: 1500, cacheReadTokens: 5000, cacheWriteTokens: 40, outputTokens: 300, cost: "0.0300" });
+  });
+  await check("usage: a failed request counts as an error, a request the client stopped does not", async () => {
+    const totals = history("errors");
+    totals.record(served()); totals.record(failedRequest(429)); totals.record(failedRequest(499));
+    assert.deepEqual([totals.rows()[0].requests, totals.rows()[0].errors], [3, 1]);
+  });
+  await check("usage: days and models are kept apart, and a model without prices has no cost", async () => {
+    const totals = history("apart");
+    totals.record(served()); totals.record(served({ time: at(1) })); totals.record(served({ model: "glm" }));
+    assert.deepEqual(totals.rows().map((row) => [row.day, row.model, row.requests, "cost" in row]), [[day(1), "kimi", 1, false], [day(0), "glm", 1, false], [day(0), "kimi", 1, false]]);
+  });
+  await check("usage: totals are written to disk and read back after a restart", async () => {
+    const first = history("restart");
+    first.record(served({ cost: 0.5 })); first.flush();
+    const second = history("restart");
+    assert.deepEqual(second.rows(), first.rows());
+    second.record(served({ cost: 0.25 }));
+    assert.deepEqual([second.rows()[0].requests, second.rows()[0].cost], [2, 0.75]);
+    assert.deepEqual(fs.readdirSync(sandbox).filter((name) => name.startsWith("restart")), ["restart.json"]);
+  });
+  await check("usage: nothing is written until there is something new to save", async () => {
+    history("idle").flush();
+    assert.equal(fs.existsSync(path.join(sandbox, "idle.json")), false);
+  });
+  await check("usage: days older than the limit are dropped", async () => {
+    const totals = history("old", { keepDays: 30 });
+    totals.record(served({ time: at(31) })); totals.record(served({ time: at(29) })); totals.flush();
+    assert.deepEqual(savedRows("old").map((row) => row.day), [day(29)]);
+    assert.deepEqual(history("old", { keepDays: 30 }).rows().map((row) => row.day), [day(29)]);
+  });
+  await check("usage: a damaged file starts an empty history and is replaced on the next save", async () => {
+    fs.writeFileSync(path.join(sandbox, "damaged.json"), "{ not json");
+    const totals = history("damaged");
+    assert.deepEqual(totals.rows(), []);
+    totals.record(served()); totals.flush();
+    assert.equal(savedRows("damaged").length, 1);
+  });
+  await check("usage: rows that are not valid are skipped when the file is read", async () => {
+    const good = { day: day(1), provider: "OpenRouter", model: "kimi", requests: 2, errors: 0, inputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 5 };
+    fs.writeFileSync(path.join(sandbox, "mixed.json"), JSON.stringify({ version: 1, rows: [{ ...good, requests: "many" }, { ...good, day: "yesterday" }, { ...good, outputTokens: -5 }, null, good] }));
+    assert.deepEqual(history("mixed").rows(), [good]);
+  });
+  await check("usage: clearing empties the history on disk too", async () => {
+    const totals = history("clear");
+    totals.record(served()); totals.flush();
+    assert.equal(savedRows("clear").length, 1);
+    totals.clear();
+    assert.deepEqual(totals.rows(), []);
+    assert.deepEqual(savedRows("clear"), []);
+  });
+  await check("usage: cached input uses its own price when set, the input price otherwise", async () => {
+    const tokens = { inputTokens: 1_000_000, cacheWriteTokens: 0, cacheReadTokens: 2_000_000, outputTokens: 500_000 };
+    assert.equal(usage().requestCost({ inputPrice: 3, outputPrice: 15, cachedInputPrice: 0.3 }, tokens).toFixed(6), "11.100000");
+    assert.equal(usage().requestCost({ inputPrice: 3, outputPrice: 15 }, tokens).toFixed(6), "16.500000");
+  });
+  await check("usage: no prices means no cost, and a price of zero means a cost of zero", async () => {
+    const tokens = { inputTokens: 1000, cacheWriteTokens: 0, cacheReadTokens: 0, outputTokens: 1000 };
+    assert.equal(usage().requestCost({}, tokens), undefined);
+    assert.equal(usage().requestCost({ inputPrice: 0, outputPrice: 0 }, tokens), 0);
   });
   fs.rmSync(sandbox, { recursive: true, force: true });
 

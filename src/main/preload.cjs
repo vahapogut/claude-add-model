@@ -28,6 +28,8 @@ contextBridge.exposeInMainWorld("modelBridge", {
   disconnectClaudeCode: () => call("claude-code:disconnect"),
   listLog: () => call("log:list"),
   clearLog: () => call("log:clear"),
+  listUsage: () => call("usage:list"),
+  clearUsage: () => call("usage:clear"),
   updateSettings: (patch) => call("settings:update", patch),
   openDocs: () => call("app:open-docs"),
   openClaudeCodeDocs: () => call("app:open-claude-code-docs"),

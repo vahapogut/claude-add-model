@@ -8,6 +8,7 @@ import { deleteProfile, getProfileWithSecret, publicProfile, readSettings, readS
 import { secureStorageAvailable, secureStorageUnavailableMessage } from "./secure-storage";
 import { PROVIDERS } from "../providers";
 import { claudeCodeStatus, connectClaudeCode, disconnectClaudeCode, type ClaudeCodeTarget } from "../claude-code";
+import { UsageHistory } from "../usage";
 
 const GATEWAY_PORT = 4317;
 const MAX_LOG_ENTRIES = 300;
@@ -24,6 +25,8 @@ let gateway: GatewayHandle | null = null;
 let activeProfiles: ResolvedProfile[] = [];
 let settings: AppSettings = { ...DEFAULT_SETTINGS };
 let logs: RequestLogEntry[] = [];
+/** Totals per day and model. Unlike the request list above, these are kept between runs. */
+const usage = new UsageHistory(join(app.getPath("userData"), "usage.json"));
 let gatewayError = "";
 let isQuitting = false;
 let icon: NativeImage | null = null;
@@ -33,7 +36,7 @@ if (process.platform === "win32") app.setAppUserModelId("com.desktopmodelbridge.
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
   app.on("second-instance", showWindow);
-  app.on("before-quit", () => { isQuitting = true; });
+  app.on("before-quit", () => { isQuitting = true; usage.flush(); });
   app.on("window-all-closed", () => {
     void stopActiveGateway().finally(() => { if (process.platform !== "darwin") app.quit(); });
   });
@@ -125,6 +128,7 @@ function pushStatus(): void {
 function pushLog(entry: RequestLogEntry): void {
   logs.unshift(entry);
   if (logs.length > MAX_LOG_ENTRIES) logs.length = MAX_LOG_ENTRIES;
+  usage.record(entry);
   mainWindow?.webContents.send("log:entry", entry);
 }
 
@@ -335,6 +339,8 @@ function registerIpc(): void {
 
   ipcMain.handle("log:list", (event) => { assertTrusted(event); return logs; });
   ipcMain.handle("log:clear", (event) => { assertTrusted(event); logs = []; return true; });
+  ipcMain.handle("usage:list", (event) => { assertTrusted(event); return usage.rows(); });
+  ipcMain.handle("usage:clear", (event) => { assertTrusted(event); usage.clear(); return true; });
 
   ipcMain.handle("settings:update", async (event, patch: unknown) => {
     assertTrusted(event);

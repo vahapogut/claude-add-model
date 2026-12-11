@@ -4,14 +4,19 @@ const $ = (id) => document.getElementById(id);
 const DEFAULT_BEHAVIOR = "claude-sonnet-5";
 const MAX_MODELS = 100;
 const FORMAT_NAMES = { openai: "OpenAI compatible", responses: "OpenAI Responses", anthropic: "Anthropic", google: "Gemini" };
-const TITLES = { dashboard: "Dashboard", models: "Models", providers: "Providers", requests: "Requests", desktop: "Claude Desktop", code: "Claude Code", settings: "Settings" };
+const TITLES = { dashboard: "Dashboard", models: "Models", providers: "Providers", requests: "Requests", usage: "Usage", desktop: "Claude Desktop", code: "Claude Code", settings: "Settings" };
 
-const state = { profiles: [], presets: [], logs: [], settings: {}, isRunning: false, gatewayError: "", keyStorageAvailable: false, port: 4317, launchAtLoginAvailable: false, claudeCode: { connected: false, settingsPath: "" } };
+const USAGE_DAYS = { today: 1, week: 7, month: 30 }; // "all" has no limit
+const USAGE_COUNTS = ["requests", "errors", "inputTokens", "cacheReadTokens", "cacheWriteTokens", "outputTokens"];
+const emptyUsage = () => Object.fromEntries(USAGE_COUNTS.map((field) => [field, 0]));
+
+const state = { usage: [], profiles: [], presets: [], logs: [], settings: {}, isRunning: false, gatewayError: "", keyStorageAvailable: false, port: 4317, launchAtLoginAvailable: false, claudeCode: { connected: false, settingsPath: "" } };
 const testResults = new Map(); // alias -> { ok, text }
 const testing = new Set(); // aliases with a test in flight
 const picked = new Set(); // provider model IDs ticked in the fetch list
 let fetched = []; // [{ id, added }] from the last fetch
 let query = "";
+let usageRange = "month";
 let editingProviderId = null;
 let editingModel = null; // { profileId, alias } while an existing model is open
 let toastTimer;
@@ -37,6 +42,9 @@ const button = (label, onclick, options = {}) => h("button", { class: `btn${opti
 const tag = (text, tone) => h("span", { class: `tag tag-${tone}`, text });
 const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
 const formatNumber = (value) => Number(value || 0).toLocaleString("en-US");
+/** Estimated USD. Small amounts keep four decimals so cheap models do not all read as zero. */
+const formatCost = (value) => value === undefined ? "–" : value >= 1 ? `$${value.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : value > 0 && value < 0.00005 ? "<$0.0001" : `$${value.toFixed(4)}`;
+const dayKey = (date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 const formatDuration = (ms) => ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`;
 const failed = (entry) => entry.status >= 400 && entry.status !== 499;
 const listedModels = () => state.profiles.filter((profile) => profile.enabled).flatMap((profile) => profile.models.filter((model) => model.enabled).map((model) => ({ profile, model })));
@@ -55,6 +63,7 @@ function setTab(name) {
   $("page-title").textContent = TITLES[name]; $("content").scrollTop = 0;
   // The settings file can change outside the app, so its state is read again when the view opens.
   if (name === "code") guard(refreshClaudeCode)();
+  if (name === "usage") guard(refreshUsage)();
 }
 function showModal(id) { $(id).classList.remove("hidden"); }
 function hideModals() { for (const modal of document.querySelectorAll(".modal-backdrop")) modal.classList.add("hidden"); }
@@ -262,6 +271,43 @@ function renderRequests() {
   $("requests-badge").textContent = String(state.logs.length);
 }
 
+/** Adds up saved usage rows that share a key, such as a model or a day. */
+function sumUsage(rows, keyOf) {
+  const totals = new Map();
+  for (const row of rows) {
+    const key = keyOf(row);
+    const total = totals.get(key) ?? { day: row.day, provider: row.provider, model: row.model, ...emptyUsage() };
+    for (const field of USAGE_COUNTS) total[field] += row[field];
+    if (row.cost !== undefined) total.cost = (total.cost ?? 0) + row.cost;
+    totals.set(key, total);
+  }
+  return [...totals.values()];
+}
+/** Cache writes are billed like input, so they are shown with it. */
+const usageCells = (total) => [total.requests, total.errors, total.inputTokens + total.cacheWriteTokens, total.cacheReadTokens, total.outputTokens].map((value) => h("td", { class: "num", text: formatNumber(value) })).concat(h("td", { class: "num", text: formatCost(total.cost) }));
+
+function renderUsage() {
+  const first = new Date(); if (usageRange !== "all") first.setDate(first.getDate() - (USAGE_DAYS[usageRange] - 1));
+  const rows = usageRange === "all" ? state.usage : state.usage.filter((row) => row.day >= dayKey(first));
+  const all = sumUsage(rows, () => "")[0] ?? emptyUsage();
+  const models = sumUsage(rows, (row) => `${row.provider}\n${row.model}`).sort((a, b) => (b.cost ?? -1) - (a.cost ?? -1) || b.requests - a.requests);
+  const days = sumUsage(rows, (row) => row.day).sort((a, b) => b.day.localeCompare(a.day));
+  for (const item of $("usage-range").children) item.classList.toggle("btn-primary", item.dataset.range === usageRange);
+  $("usage-requests").textContent = formatNumber(all.requests); $("usage-errors").textContent = formatNumber(all.errors);
+  $("usage-in").textContent = formatNumber(all.inputTokens + all.cacheWriteTokens); $("usage-cached").textContent = formatNumber(all.cacheReadTokens);
+  $("usage-out").textContent = formatNumber(all.outputTokens); $("usage-cost").textContent = formatCost(all.cost);
+  $("usage-count").textContent = rows.length ? `${plural(models.length, "model")} · ${plural(days.length, "day")}` : "";
+  $("usage-model-body").replaceChildren(...models.map((total) => h("tr", {}, h("td", { class: "mono", text: total.model }), h("td", { text: total.provider }), usageCells(total))));
+  $("usage-day-body").replaceChildren(...days.map((total) => h("tr", {},
+    h("td", { class: "time", text: new Date(`${total.day}T12:00:00`).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", year: "numeric" }) }), usageCells(total))));
+  $("usage-empty").classList.toggle("hidden", rows.length > 0); $("usage-days").classList.toggle("hidden", rows.length === 0);
+  $("clear-usage").disabled = state.usage.length === 0;
+}
+async function refreshUsage() {
+  state.usage = await api.listUsage();
+  renderUsage();
+}
+
 function renderSettings() {
   for (const input of document.querySelectorAll("[data-setting]")) input.checked = state.settings[input.dataset.setting] === true;
   if (!state.launchAtLoginAvailable) { document.querySelector('[data-setting="launchAtLogin"]').disabled = true; $("login-hint").textContent = "Available in installed builds."; }
@@ -271,7 +317,7 @@ function renderSettings() {
   $("storage-warning").classList.toggle("hidden", state.keyStorageAvailable);
 }
 
-function renderAll() { renderStatus(); renderDashboard(); renderModels(); renderProviders(); renderRequests(); }
+function renderAll() { renderStatus(); renderDashboard(); renderModels(); renderProviders(); renderRequests(); renderUsage(); }
 
 // ---------- provider window ----------
 
@@ -342,6 +388,7 @@ function openModelModal({ profileId, alias, fetch } = {}) {
   $("m-upstream").value = model?.upstreamModelId ?? ""; $("m-name").value = model?.displayName ?? ""; $("m-alias").value = model?.desktopModelId ?? "";
   $("m-behavior").value = model?.behavesAs ?? DEFAULT_BEHAVIOR; $("m-effort").value = model?.maxEffort ?? "";
   $("m-fallbacks").value = (model?.fallbacks ?? []).join(", "); $("m-1m").checked = model?.supports1m === true; $("m-enabled").checked = model ? model.enabled : true;
+  $("m-price-in").value = model?.inputPrice ?? ""; $("m-price-out").value = model?.outputPrice ?? ""; $("m-price-cached").value = model?.cachedInputPrice ?? "";
   $("m-fetch").classList.toggle("hidden", Boolean(model)); $("m-picker").classList.add("hidden"); fetched = []; picked.clear(); setModelResult(null);
   showModal("model-modal");
   if (fetch) guard(fetchProviderModels)(); else $("m-upstream").focus();
@@ -354,7 +401,8 @@ async function saveModel() {
   const model = {
     upstreamModelId, displayName: $("m-name").value.trim(), desktopModelId: $("m-alias").value.trim() || uniqueAlias(aliasFrom(upstreamModelId), [], previous),
     behavesAs: $("m-behavior").value.trim() || DEFAULT_BEHAVIOR, maxEffort: $("m-effort").value, supports1m: $("m-1m").checked, enabled: $("m-enabled").checked,
-    fallbacks: $("m-fallbacks").value.split(",").map((alias) => alias.trim()).filter(Boolean)
+    fallbacks: $("m-fallbacks").value.split(",").map((alias) => alias.trim()).filter(Boolean),
+    inputPrice: $("m-price-in").value, outputPrice: $("m-price-out").value, cachedInputPrice: $("m-price-cached").value
   };
   if (!previous && profile.models.length >= MAX_MODELS) throw new Error(`A provider holds at most ${MAX_MODELS} models.`);
   await saveProfileWith(profile, { models: previous ? profile.models.map((item) => item.desktopModelId === previous ? model : item) : [...profile.models, model] });
@@ -428,8 +476,8 @@ async function disconnectClaudeCode() {
   notify(result.changed ? "Disconnected Claude Code CLI/IDE from Model Bridge. Restart the CLI or IDE session." : "Claude Code CLI/IDE was not connected to Model Bridge.");
 }
 async function refresh() {
-  const [app, presets, logs, claudeCode] = await Promise.all([api.getState(), api.getPresets(), api.listLog(), api.getClaudeCodeStatus()]);
-  Object.assign(state, { claudeCode, profiles: app.profiles, presets, logs, settings: app.settings, isRunning: app.isRunning, gatewayError: app.gatewayError || "", keyStorageAvailable: app.keyStorageAvailable, port: app.port, launchAtLoginAvailable: app.launchAtLoginAvailable === true });
+  const [app, presets, logs, claudeCode, usage] = await Promise.all([api.getState(), api.getPresets(), api.listLog(), api.getClaudeCodeStatus(), api.listUsage()]);
+  Object.assign(state, { usage, claudeCode, profiles: app.profiles, presets, logs, settings: app.settings, isRunning: app.isRunning, gatewayError: app.gatewayError || "", keyStorageAvailable: app.keyStorageAvailable, port: app.port, launchAtLoginAvailable: app.launchAtLoginAvailable === true });
   $("p-preset").replaceChildren(...presets.map((preset) => h("option", { value: preset.id, text: preset.label })));
   $("app-version").textContent = `Model Bridge ${app.version}`;
   renderSettings(); renderClaudeCode(); renderAll();
@@ -467,6 +515,12 @@ $("configure-claude-code").addEventListener("click", guard(configureClaudeCode))
 $("disconnect-claude-code").addEventListener("click", guard(disconnectClaudeCode));
 $("open-claude-code-docs").addEventListener("click", () => api.openClaudeCodeDocs());
 $("clear-log").addEventListener("click", guard(async () => { await api.clearLog(); state.logs = []; renderDashboard(); renderRequests(); }));
+for (const item of $("usage-range").children) item.addEventListener("click", () => { usageRange = item.dataset.range; renderUsage(); });
+$("clear-usage").addEventListener("click", guard(async () => {
+  if (!window.confirm("Clear the saved usage history? This cannot be undone.")) return;
+  await api.clearUsage(); await refreshUsage();
+  notify("Cleared the usage history.");
+}));
 
 $("p-preset").addEventListener("change", applyPreset);
 $("p-auth").addEventListener("change", syncKeyField);
@@ -506,6 +560,9 @@ for (const input of document.querySelectorAll("[data-setting]")) input.addEventL
 $("minimize-window").addEventListener("click", () => api.minimize());
 $("maximize-window").addEventListener("click", () => api.toggleMaximize());
 $("close-window").addEventListener("click", () => api.close());
-api.onLog((entry) => { state.logs.unshift(entry); if (state.logs.length > 300) state.logs.length = 300; renderDashboard(); renderRequests(); });
+api.onLog((entry) => {
+  state.logs.unshift(entry); if (state.logs.length > 300) state.logs.length = 300; renderDashboard(); renderRequests();
+  if ($("sec-usage").classList.contains("active")) guard(refreshUsage)();
+});
 api.onStatus((status) => { state.isRunning = status.isRunning; state.gatewayError = status.error || ""; renderStatus(); });
 refresh().catch((error) => notify(error.message || "Saved providers could not be loaded.", true));

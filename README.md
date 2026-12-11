@@ -56,6 +56,7 @@ It is the sister project of [antigravity-add-model](https://github.com/vahapogut
 | **Retries and fallbacks** | Network errors, rate limits, and server errors are retried. If a model keeps failing before it starts answering, up to three fallback models are tried in order, across providers. |
 | **Request settings** | Extra request headers, response timeout, and retry count for each provider. |
 | **Dashboard and requests** | Totals for requests, tokens, median duration, and errors, plus the latest 300 requests with result, duration, token counts, retries, and fallbacks. Kept in memory only. |
+| **Usage and estimated cost** | Requests, errors, and input, cached, and output tokens for each day and model, kept on your computer for 365 days. Set a model's prices to see an estimated cost. Prompts and answers are never stored. |
 | **Runs in the background** | The gateway can start with the app, keep running in the tray, and open when you sign in. |
 | **36 presets** | Hosted and local providers with the URL, format, and authentication filled in. All three stay editable. |
 | **Four API formats** | Anthropic Messages, OpenAI Chat Completions, OpenAI Responses, and Google Gemini `generateContent`. |
@@ -70,11 +71,15 @@ The app screenshots show demo data and are produced by `npm run e2e`, which driv
 
 | Add models from a provider | Edit a model |
 |---|---|
-| ![A provider's model list with two models selected](assets/discover-models.png) | ![Model window with alias, behavior, effort level, and fallback models](assets/model-editor.png) |
+| ![A provider's model list with two models selected](assets/discover-models.png) | ![Model window with alias, behavior, effort level, fallback models, and prices](assets/model-editor.png) |
 
 | Requests | Claude Desktop setup |
 |---|---|
 | ![Requests with results, durations, and token counts](assets/requests.png) | ![Three setup steps and export options](assets/claude-desktop.png) |
+
+**Usage and estimated cost**
+
+![Usage totals for each model and day, with an estimated cost for models that have prices](assets/usage.png)
 
 **Claude Code terminal and IDE setup**
 
@@ -143,6 +148,8 @@ The [CI workflow](https://github.com/vahapogut/claude-add-model/actions/workflow
 
 Aliases must be unique across all providers, because Claude Desktop identifies a model by its alias.
 
+To see an estimated cost on the **Usage** page, open a model with **Edit** and enter its input and output prices in USD per million tokens, as your provider lists them. The cached input price is optional; without it, cached input is counted at the input price. Model Bridge has no built-in price list.
+
 ### 2. Connect Claude Desktop
 
 1. In Model Bridge, open **Claude Desktop** and select **Export configuration file**.
@@ -201,6 +208,7 @@ This is Claude Code's documented gateway integration, not reverse engineering. I
 - Token counts before a request are exact for the Anthropic format and estimated for the others. Counts after a request come from the provider when it reports them.
 - Gemini thought signatures are kept in memory. A tool call that started before a gateway restart loses its signature.
 - A fallback model takes over only before the first model starts answering. A stream that breaks midway is not restarted.
+- Cost on the **Usage** page is an estimate. It uses the prices you entered and the token counts the provider reported, prices cache writes as normal input, and covers only requests made after the prices were set. Your provider's invoice is the reference.
 
 ## Provider presets
 
@@ -216,6 +224,7 @@ A preset is a starting point, not an allowlist. Any server that speaks one of th
 - Extra request headers are saved unencrypted, so keep keys in the API key field.
 - The exported file contains the gateway key. Keep it private.
 - The Claude Code CLI/IDE user settings file contains the gateway key in plain text while connected. Keep it private. **Disconnect** removes the key from that file.
+- Usage totals are saved unencrypted in `usage.json` in the app's data folder. They hold dates, provider and model names, counts, and estimated cost, never prompts or answers. **Clear history** on the **Usage** page empties the file.
 - The window loads no remote content and has no network access of its own.
 
 ## Development

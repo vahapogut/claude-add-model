@@ -8,12 +8,22 @@ const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
 
+// Number fields follow the system language; the README pictures use English.
+app.commandLine.appendSwitch("lang", "en-US");
 const root = path.join(__dirname, "..");
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "model-bridge-e2e-"));
 process.env.MODEL_BRIDGE_USER_DATA = dataDir;
 // The app writes Claude Code's settings here, never to the real file of whoever runs this.
 const claudeCodeSettings = path.join(dataDir, "claude-code", "settings.json");
 process.env.CLAUDE_CONFIG_DIR = path.dirname(claudeCodeSettings);
+// Usage totals from six earlier days, as an earlier run of the app would have saved them.
+const usageFile = path.join(dataDir, "usage.json");
+const dayKey = (daysAgo) => { const date = new Date(); date.setDate(date.getDate() - daysAgo); return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`; };
+const earlierUsage = [6, 5, 4, 3, 2, 1].flatMap((ago) => [
+  { day: dayKey(ago), provider: "OpenRouter", model: "kimi-k2", requests: 30 + ago * 9, errors: ago % 3, inputTokens: 410000 + ago * 52000, cacheReadTokens: 1900000 + ago * 240000, cacheWriteTokens: 0, outputTokens: 61000 + ago * 7000, cost: 0.9 + ago * 0.14 },
+  { day: dayKey(ago), provider: "Google Gemini", model: "gemini-pro", requests: 12 + ago * 4, errors: 0, inputTokens: 220000 + ago * 31000, cacheReadTokens: 640000 + ago * 90000, cacheWriteTokens: 0, outputTokens: 38000 + ago * 5000, cost: 1.1 + ago * 0.21 }
+]);
+fs.writeFileSync(usageFile, JSON.stringify({ version: 1, rows: earlierUsage }));
 // Windows keeps the profile directory locked until the process is gone, so removal is best effort:
 // whatever a run leaves behind is removed at the start of the next one.
 const removeQuietly = (dir) => { try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 150 }); } catch { /* still locked */ } };
@@ -161,12 +171,13 @@ async function run() {
   await check("a model can be edited in its window", async () => {
     await click('.mm-row[data-alias="glm-4.6"] [data-action=edit]');
     assert.deepEqual(await page("return ['model-modal-title', 'm-alias', 'm-fallbacks'].map((id) => { const el = document.getElementById(id); return el.value ?? el.textContent; });"), ["Edit model", "glm-4.6", "kimi-k2"]);
-    await page("document.getElementById('m-name').value = 'GLM 4.6 (Z.AI)';");
+    await page("document.getElementById('m-name').value = 'GLM 4.6 (Z.AI)'; document.getElementById('m-price-in').value = '0.6'; document.getElementById('m-price-out').value = '2.2'; document.getElementById('m-price-cached').value = '0.11';");
     await shot("model-editor");
     await click("#m-save");
     await until("document.getElementById('model-modal').classList.contains('hidden')", "the model window to close");
     const state = await page("return window.modelBridge.getState();");
-    assert.equal(state.profiles.find((profile) => profile.label === "OpenRouter").models[1].displayName, "GLM 4.6 (Z.AI)");
+    const saved = state.profiles.find((profile) => profile.label === "OpenRouter").models[1];
+    assert.deepEqual([saved.displayName, saved.inputPrice, saved.outputPrice, saved.cachedInputPrice], ["GLM 4.6 (Z.AI)", 0.6, 2.2, 0.11]);
     assert.equal(state.profiles.find((profile) => profile.label === "OpenRouter").hasKey, true);
   });
   await check("Discover models lists the provider's models and adds the selected ones", async () => {
@@ -210,6 +221,52 @@ async function run() {
     assert.equal(await text("#request-count"), "6 requests");
   });
   await shot("requests");
+  const usageRow = (alias) => `[...document.querySelectorAll('#usage-model-body tr')].find((item) => item.cells[0].textContent === ${JSON.stringify(alias)})`;
+  await check("the Usage view lists the totals saved by earlier runs, per day", async () => {
+    await tab("usage");
+    assert.equal(await text("#page-title"), "Usage");
+    await click("#usage-range [data-range=all]");
+    await until("document.querySelectorAll('#usage-day-body tr').length === 7", "six earlier days and today");
+    assert.equal(await page(`return ${usageRow("kimi-k2")}.cells[2].textContent;`), String(earlierUsage.filter((row) => row.model === "kimi-k2").reduce((sum, row) => sum + row.requests, 0)));
+    await click("#usage-range [data-range=today]");
+    await until("document.querySelectorAll('#usage-day-body tr').length === 1", "only today");
+    assert.deepEqual([await text("#usage-requests"), await text("#usage-errors"), await text("#usage-cost")], ["6", "1", "–"]);
+  });
+  await check("a price that is not a number is refused", async () => {
+    const profile = (await page("return window.modelBridge.getState();")).profiles.find((item) => item.label === "Ollama");
+    const broken = { ...profile, models: profile.models.map((item) => item.desktopModelId === "codestral:22b" ? { ...item, inputPrice: "cheap" } : item) };
+    assert.equal(await page(`try { await window.modelBridge.saveProfile(${JSON.stringify(broken)}); return ""; } catch (error) { return error.message; }`), "Input price must be a number from 0 to 100000.");
+  });
+  await check("requests to a model with prices add tokens and an estimated cost to Usage", async () => {
+    await tab("models");
+    await click('.mm-row[data-alias="codestral:22b"] [data-action=edit]');
+    await page("document.getElementById('m-price-in').value = '0.3'; document.getElementById('m-price-out').value = '0.9';");
+    await click("#m-save");
+    await until("document.getElementById('model-modal').classList.contains('hidden')", "the model window to close");
+    await tab("usage");
+    for (let i = 0; i < 2; i++) assert.equal((await messages("codestral:22b", token)).status, 200);
+    await until(`${usageRow("codestral:22b")}?.cells[2].textContent === '2'`, "the two requests to be counted while the view is open");
+    const saved = (await page("return window.modelBridge.listUsage();")).find((row) => row.model === "codestral:22b");
+    assert.deepEqual([saved.day, saved.provider, saved.requests, saved.errors], [dayKey(0), "Ollama", 2, 0]);
+    assert.equal(saved.cost.toFixed(9), ((saved.inputTokens * 0.3 + saved.outputTokens * 0.9) / 1e6).toFixed(9));
+    assert.equal(await page(`return ${usageRow("codestral:22b")}.cells[7].textContent;`), `$${saved.cost.toFixed(4)}`);
+    assert.deepEqual([await text("#usage-requests"), await text("#usage-cost")], ["8", `$${saved.cost.toFixed(4)}`]);
+  });
+  await check("usage totals are saved in the app's data folder", async () => {
+    const savedRow = () => { try { return JSON.parse(fs.readFileSync(usageFile, "utf8")).rows.find((row) => row.model === "codestral:22b"); } catch { return undefined; } };
+    for (let i = 0; i < 60 && savedRow()?.requests !== 2; i++) await wait(100);
+    assert.equal(savedRow()?.requests, 2);
+    assert.equal(JSON.parse(fs.readFileSync(usageFile, "utf8")).rows.length, earlierUsage.length + 4);
+  });
+  await click("#usage-range [data-range=week]");
+  await shot("usage");
+  await check("Clear history empties the Usage view and the saved file", async () => {
+    await page("window.confirm = () => true;");
+    await click("#clear-usage");
+    await until("document.querySelectorAll('#usage-model-body tr').length === 0", "the usage tables to empty");
+    assert.equal(await page("return document.getElementById('usage-empty').classList.contains('hidden');"), false);
+    assert.deepEqual(JSON.parse(fs.readFileSync(usageFile, "utf8")).rows, []);
+  });
   await check("the export holds every listed model and the gateway key", async () => {
     const target = path.join(dataDir, "export.json");
     dialog.showSaveDialog = async () => ({ canceled: false, filePath: target });

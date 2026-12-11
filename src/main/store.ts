@@ -183,11 +183,14 @@ function parseModels(value: unknown): ModelRoute[] {
     if (!/^[\w][\w./:@+-]*$/.test(desktopModelId)) throw new Error("Desktop aliases can use letters, numbers, dot, slash, colon, underscore, plus, and hyphen.");
     const displayName = typeof item.displayName === "string" ? item.displayName.trim().slice(0, 64) : "";
     const maxEffort = EFFORTS.find((effort) => effort === item.maxEffort);
+    const inputPrice = parsePrice(item.inputPrice, "Input price"); const outputPrice = parsePrice(item.outputPrice, "Output price");
+    const cachedInputPrice = parsePrice(item.cachedInputPrice, "Cached input price");
     const fallbacks = Array.isArray(item.fallbacks) ? [...new Set(item.fallbacks.filter((alias): alias is string => typeof alias === "string").map((alias) => alias.trim()).filter((alias) => alias && alias !== desktopModelId))].slice(0, 3) : [];
     return {
       desktopModelId, upstreamModelId, behavesAs, enabled: item.enabled !== false,
       ...(displayName ? { displayName } : {}), ...(item.supports1m === true ? { supports1m: true } : {}),
-      ...(maxEffort ? { maxEffort } : {}), ...(fallbacks.length ? { fallbacks } : {})
+      ...(maxEffort ? { maxEffort } : {}), ...(fallbacks.length ? { fallbacks } : {}),
+      ...(inputPrice !== undefined ? { inputPrice } : {}), ...(outputPrice !== undefined ? { outputPrice } : {}), ...(cachedInputPrice !== undefined ? { cachedInputPrice } : {})
     };
   });
 }
@@ -203,6 +206,14 @@ function parseHeaders(value: unknown): Record<string, string> | undefined {
     headers[name] = raw.trim();
   }
   return Object.keys(headers).length ? headers : undefined;
+}
+
+/** USD per million tokens. An empty field means no price. */
+function parsePrice(value: unknown, label: string): number | undefined {
+  if (value === undefined || value === null || value === "") return undefined;
+  const number = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(number) || number < 0 || number > 100000) throw new Error(`${label} must be a number from 0 to 100000.`);
+  return number;
 }
 
 function parseInteger(value: unknown, min: number, max: number, label: string): number | undefined {

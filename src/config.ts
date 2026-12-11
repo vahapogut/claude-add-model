@@ -17,6 +17,11 @@ export interface ModelRoute {
   maxEffort?: EffortLevel;
   /** Desktop aliases tried in order when this route keeps failing. */
   fallbacks?: string[];
+  /** USD per million tokens. Used only for the cost estimate in Usage. */
+  inputPrice?: number;
+  outputPrice?: number;
+  /** For input the provider read from its cache. The input price applies when this is not set. */
+  cachedInputPrice?: number;
 }
 
 export interface ProviderProfile {
@@ -51,8 +56,13 @@ export interface RequestLogEntry {
   stream: boolean;
   status: number;
   durationMs: number;
+  /** Input that was not read from the provider's cache. */
   inputTokens: number;
   outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  /** Estimated USD. Absent when the model has no price or the request failed. */
+  cost?: number;
   attempts: number;
   fallbackFrom?: string;
   error?: string;

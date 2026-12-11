@@ -5,6 +5,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { APP_VERSION, DEFAULT_MAX_RETRIES, DEFAULT_TIMEOUT_SEC, type ApiFormat, type ModelRoute, type ProviderProfile, type RequestLogEntry, type ResolvedProfile } from "./config";
 import { StreamAdapter, UpstreamStreamError, anthroError, array, asObj, emitCompleteAsStream, estimateInputTokens, isObj, normalizeProviderResponse, str, toProviderRequest, wantsThinking, type Obj } from "./translate";
+import { requestCost } from "./usage";
 
 const MAX_BODY_BYTES = 64 * 1024 * 1024;
 const REQUEST_TIMEOUT_MS = 30 * 60 * 1000;
@@ -28,7 +29,7 @@ export interface DiscoveryOptions { apiFormat: ApiFormat; upstreamBaseUrl: strin
 export interface Candidate { resolved: ResolvedProfile; route: ModelRoute; }
 export interface ProbeResult { ok: boolean; status: number; durationMs: number; detail: string; }
 interface Outcome { response?: Response; status: number; errorBody: string; retryAfter: string | null; attempts: number; }
-interface Meter { inputTokens: number; outputTokens: number; }
+interface Meter { inputTokens: number; outputTokens: number; cacheReadTokens?: number; cacheWriteTokens?: number; }
 
 export async function discoverProviderModels(options: DiscoveryOptions): Promise<string[]> {
   const target = discoveryEndpoint(options);
@@ -178,12 +179,16 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse,
     attempts += outcome.attempts;
     if (outcome.response || clientAbort.signal.aborted) break;
   }
-  const log = (status: number, meter?: Meter, error?: string) => options.onLog?.({
-    id: randomUUID(), time: new Date().toISOString(), model: used.route.desktopModelId, provider: used.resolved.profile.label,
-    upstreamModel: used.route.upstreamModelId, format: used.resolved.profile.apiFormat, stream: streaming, status, durationMs: Date.now() - started,
-    inputTokens: meter?.inputTokens ?? 0, outputTokens: meter?.outputTokens ?? 0, attempts,
-    ...(used !== primary ? { fallbackFrom: primary.route.desktopModelId } : {}), ...(error ? { error } : {})
-  });
+  const log = (status: number, meter?: Meter, error?: string) => {
+    const tokens = { inputTokens: meter?.inputTokens ?? 0, outputTokens: meter?.outputTokens ?? 0, cacheReadTokens: meter?.cacheReadTokens ?? 0, cacheWriteTokens: meter?.cacheWriteTokens ?? 0 };
+    const cost = meter ? requestCost(used.route, tokens) : undefined;
+    options.onLog?.({
+      id: randomUUID(), time: new Date().toISOString(), model: used.route.desktopModelId, provider: used.resolved.profile.label,
+      upstreamModel: used.route.upstreamModelId, format: used.resolved.profile.apiFormat, stream: streaming, status, durationMs: Date.now() - started,
+      ...tokens, ...(cost !== undefined ? { cost } : {}), attempts,
+      ...(used !== primary ? { fallbackFrom: primary.route.desktopModelId } : {}), ...(error ? { error } : {})
+    });
+  };
   if (clientAbort.signal.aborted) { log(499, undefined, "The client closed the request."); return; }
   if (!outcome.response) {
     const failure = failurePayload(outcome, used);
@@ -316,6 +321,8 @@ async function pumpSse(body: ReadableStream<Uint8Array>, onEvent: (event: string
 
 function scanUsage(text: string, meter: Meter): void {
   if (!meter.inputTokens) { const input = /"input_tokens"\s*:\s*(\d+)/.exec(text); if (input?.[1]) meter.inputTokens = Number(input[1]); }
+  if (!meter.cacheReadTokens) { const read = /"cache_read_input_tokens"\s*:\s*(\d+)/.exec(text); if (read?.[1]) meter.cacheReadTokens = Number(read[1]); }
+  if (!meter.cacheWriteTokens) { const written = /"cache_creation_input_tokens"\s*:\s*(\d+)/.exec(text); if (written?.[1]) meter.cacheWriteTokens = Number(written[1]); }
   const outputs = text.match(/"output_tokens"\s*:\s*\d+/g);
   const last = outputs?.[outputs.length - 1];
   if (last) meter.outputTokens = Number(last.replace(/\D+/g, ""));

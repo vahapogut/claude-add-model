@@ -38,6 +38,7 @@ Model Bridge आपके कंप्यूटर पर गेटवे चल
 | मॉडल विकल्प | alias, Claude जैसा व्यवहार, अधिकतम effort और 1M context विकल्प सेट करें। |
 | retry और fallback | नेटवर्क, rate-limit और server त्रुटियों पर retry; उत्तर शुरू होने से पहले अधिकतम तीन fallback मॉडल आज़माए जा सकते हैं। |
 | अनुरोध डैशबोर्ड | अनुरोध, token, अवधि और त्रुटियाँ दिखाता है; हाल के 300 अनुरोध केवल memory में रहते हैं। |
+| उपयोग और अनुमानित लागत | हर दिन और मॉडल के अनुरोध, त्रुटियाँ और token आपके कंप्यूटर पर 365 दिन तक सहेजे जाते हैं। मॉडल की कीमतें भरने पर अनुमानित लागत दिखती है। Prompts और उत्तर कभी सहेजे नहीं जाते। |
 | प्रदाता presets | 36 cloud और local विकल्प। Anthropic Messages, OpenAI Chat Completions, OpenAI Responses और Gemini `generateContent` समर्थित हैं। |
 | background में चलना | गेटवे ऐप के साथ शुरू हो सकता है, system tray में चल सकता है और sign-in पर खुल सकता है। |
 
