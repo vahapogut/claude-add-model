@@ -178,8 +178,9 @@ Yukarıdaki Claude Desktop kurulumu, Desktop içinden başlatılan Code oturumla
 
 #### Claude Code terminali ve IDE
 
-1. Gateway'i başlat. Model Bridge'de **Claude Code** sayfasını açıp **Configure CLI and IDE** düğmesini seç. Uygulama gateway URL'sini, yerel erişim anahtarını ve model keşif ayarlarını `~/.claude/settings.json` dosyasına yazar; `CLAUDE_CONFIG_DIR` tanımlıysa o klasörü kullanır.
+1. Gateway'i başlat. Model Bridge'de **Claude Code** sayfasını açıp **Configure CLI and IDE** düğmesini seç. Uygulama gateway URL'sini, yerel erişim anahtarını ve model keşif ayarlarını `~/.claude/settings.json` dosyasına yazar; `CLAUDE_CONFIG_DIR` tanımlıysa o klasörü kullanır. Bağlamadan önce dosyanın o anki halinin bir kopyasını aynı klasöre `settings.model-bridge-backup-<tarih>-<saat>.json` adıyla kaydeder.
 2. Terminal veya IDE oturumunu yeniden başlat. Terminalde `claude` komutunu çalıştır, ardından `/model` yazıp **More models** seçeneğini seç. Etkin gateway modelleri listelenir; model ekleyince, kaldırınca veya adını değiştirince listeyi yenilemek için oturumu yeniden başlat.
+3. Geri dönmek için aynı sayfada **Disconnect** düğmesini seç ve oturumu yeniden başlat. Model Bridge'in eklediği ayarlar silinir, dosyanın geri kalanı olduğu gibi kalır.
 
 CLI/IDE bağlantısı Claude Code'un belgelenmiş gateway entegrasyonunu kullanır, tersine mühendislik yapmaz. Bu ayar Claude Desktop'taki Code sekmesine uygulanmaz. Gateway anahtarı Claude Code'un `settings.json` dosyasına düz metin olarak yazılır; dosyayı gizli tut. Yönetilen model izin listesi veya yerleşik seçenekleri değiştiren bir `modelPicker` ayarı CLI/IDE seçicisindeki modelleri etkileyebilir.
 
@@ -214,7 +215,7 @@ Hazır ayar bir başlangıç noktasıdır, izin listesi değildir. Dört biçimd
 - Uzak sağlayıcılar HTTPS kullanmalıdır. Düz HTTP yalnızca Ollama gibi bilgisayarındaki sunucular için kabul edilir.
 - Ek istek başlıkları şifrelenmeden kaydedilir. Anahtarları API anahtarı alanında tut.
 - Dışa aktarılan dosya gateway anahtarını içerir. Gizli tut.
-- Claude Code CLI/IDE bağlantısı kurulduğunda kullanıcı ayar dosyası gateway anahtarını düz metin olarak içerir. Gizli tut.
+- Claude Code CLI/IDE bağlantısı kurulduğunda kullanıcı ayar dosyası gateway anahtarını düz metin olarak içerir. Gizli tut. **Disconnect** anahtarı bu dosyadan siler.
 - Pencere uzak içerik yüklemez ve kendi ağ erişimi yoktur.
 
 ## Geliştirme

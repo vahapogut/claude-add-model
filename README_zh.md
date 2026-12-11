@@ -81,7 +81,7 @@ Claude Desktop 配置已在真实 Windows 安装中验证。Claude Code CLI 已�
 
 - Claude Desktop 的第三方模式使用网关模型，不会同时列出 Claude.ai 订阅模型。
 - Claude Desktop 和 CLI 请求都需要 Model Bridge 网关运行。
-- Claude Code 的用户 `settings.json` 会以明文保存网关令牌，请妥善保护该文件。
+- Claude Code 的用户 `settings.json` 会以明文保存网关令牌，请妥善保护该文件。Claude Code 页面的 **Disconnect** 按钮会移除这些设置；连接前会在同一文件夹中保存该文件的副本。
 - 模型功能取决于服务商；添加模型不会自动提供工具、图像输入或长上下文能力。
 - Anthropic 专有功能在其他 API 格式中可能无法传递。
 

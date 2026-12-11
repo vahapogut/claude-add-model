@@ -81,7 +81,7 @@ La configuración de Claude Desktop se verificó en una instalación real de Win
 
 - En el modo de terceros, Claude Desktop usa los modelos del gateway; no muestra a la vez los modelos de la suscripción Claude.ai.
 - El gateway debe estar activo para que Claude Desktop y CLI respondan.
-- El `settings.json` de Claude Code guarda el token del gateway en texto sin cifrar. Mantén ese archivo privado.
+- El `settings.json` de Claude Code guarda el token del gateway en texto sin cifrar. Mantén ese archivo privado. El botón **Disconnect** de la página Claude Code quita esos ajustes; antes de conectar se guarda una copia del archivo en la misma carpeta.
 - Las capacidades dependen del proveedor; añadir un modelo no le proporciona automáticamente uso de herramientas, entrada de imágenes ni contexto largo.
 - Algunas funciones exclusivas de Anthropic no se pueden traducir a otros formatos de API.
 

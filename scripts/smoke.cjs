@@ -1,7 +1,10 @@
-// Gateway smoke check: runs the built gateway against fake providers on loopback.
+// Smoke check: runs the built gateway against fake providers on loopback,
+// and the Claude Code settings writer against a temporary folder.
 // Usage: npm run smoke
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
 const http = require("node:http");
+const os = require("node:os");
 const path = require("node:path");
 const { startGateway, desktopGatewayModelId } = require(path.join(__dirname, "..", "dist", "gateway.js"));
 
@@ -235,6 +238,93 @@ const lastSeen = () => seen[seen.length - 1];
     assert.equal((await call("/v1/messages", request("hidden", false))).status, 200);
     profiles[4].profile.enabled = false;
   });
+
+  // ---------- Claude Code settings file ----------
+  const claudeCode = () => require(path.join(__dirname, "..", "dist", "claude-code.js"));
+  const BASE = "http://127.0.0.1:4317";
+  const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "model-bridge-smoke-"));
+  const folder = (name, settings) => {
+    const dir = path.join(sandbox, name); fs.mkdirSync(dir);
+    const settingsPath = path.join(dir, "settings.json");
+    if (settings !== undefined) fs.writeFileSync(settingsPath, settings);
+    return { dir, settingsPath, baseUrl: BASE };
+  };
+  const read = (target) => JSON.parse(fs.readFileSync(target.settingsPath, "utf8"));
+  const copies = (target) => fs.readdirSync(target.dir).filter((name) => name.startsWith("settings.model-bridge-backup-"));
+  const connect = (target, token = "gw-token") => claudeCode().connectClaudeCode({ settingsPath: target.settingsPath, baseUrl: target.baseUrl, token });
+  const disconnect = (target) => claudeCode().disconnectClaudeCode({ settingsPath: target.settingsPath, baseUrl: target.baseUrl });
+  const status = (target) => claudeCode().claudeCodeStatus({ settingsPath: target.settingsPath, baseUrl: target.baseUrl });
+  const mine = JSON.stringify({ permissions: { allow: ["Read"] }, env: { EDITOR: "vim", ANTHROPIC_CUSTOM_HEADERS: "X-Team: blue" } });
+
+  await check("claude code: connecting adds the gateway settings and keeps everything else", async () => {
+    const target = folder("keep", mine);
+    await connect(target);
+    assert.deepEqual(read(target), { permissions: { allow: ["Read"] }, env: { EDITOR: "vim", ANTHROPIC_CUSTOM_HEADERS: "X-Team: blue\nX-Model-Bridge-Client: claude-code", ANTHROPIC_BASE_URL: BASE, ANTHROPIC_AUTH_TOKEN: "gw-token", CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY: "1" } });
+  });
+  await check("claude code: the file as it was before connecting is saved next to it, byte for byte", async () => {
+    const original = "{\n\t\"env\": { \"ANTHROPIC_BASE_URL\": \"https://other.example\" },\n\t\"theme\": \"dark\"\n}\n";
+    const target = folder("copy", original);
+    const result = await connect(target);
+    assert.deepEqual(copies(target), [path.basename(result.backupPath)]);
+    assert.equal(fs.readFileSync(result.backupPath, "utf8"), original);
+  });
+  await check("claude code: connecting again saves no copy that holds the gateway token", async () => {
+    const target = folder("again", "{}");
+    await connect(target);
+    const second = await connect(target, "gw-token-2");
+    assert.equal(second.backupPath, undefined);
+    assert.equal(read(target).env.ANTHROPIC_AUTH_TOKEN, "gw-token-2");
+    assert.equal(copies(target).length, 1);
+    assert.doesNotMatch(fs.readFileSync(path.join(target.dir, copies(target)[0]), "utf8"), /gw-token/);
+  });
+  await check("claude code: connecting without a settings file creates it and saves no copy", async () => {
+    const target = folder("fresh");
+    const result = await connect(target);
+    assert.equal(result.backupPath, undefined);
+    assert.deepEqual(fs.readdirSync(target.dir), ["settings.json"]);
+    assert.equal(read(target).env.ANTHROPIC_BASE_URL, BASE);
+  });
+  await check("claude code: the same earlier file is not saved twice", async () => {
+    const target = folder("twice", `${JSON.stringify({ theme: "dark" }, null, 2)}\n`);
+    const first = await connect(target);
+    await disconnect(target);
+    const second = await connect(target);
+    assert.equal(second.backupPath, first.backupPath);
+    assert.equal(copies(target).length, 1);
+  });
+  await check("claude code: a settings file that is not valid JSON is left as it is", async () => {
+    const target = folder("broken", "{ not json");
+    await assert.rejects(connect(target));
+    assert.equal(fs.readFileSync(target.settingsPath, "utf8"), "{ not json");
+    assert.deepEqual(fs.readdirSync(target.dir), ["settings.json"]);
+  });
+  await check("claude code: disconnecting removes only what Model Bridge added", async () => {
+    const target = folder("remove", mine);
+    await connect(target);
+    assert.deepEqual(await disconnect(target), { changed: true });
+    assert.deepEqual(read(target), JSON.parse(mine));
+  });
+  await check("claude code: disconnecting drops the env block when nothing else is in it", async () => {
+    const target = folder("empty", JSON.stringify({ theme: "dark" }));
+    await connect(target);
+    await disconnect(target);
+    assert.deepEqual(read(target), { theme: "dark" });
+  });
+  await check("claude code: disconnecting leaves another gateway's settings untouched", async () => {
+    const theirs = JSON.stringify({ env: { ANTHROPIC_BASE_URL: "http://127.0.0.1:3456", ANTHROPIC_AUTH_TOKEN: "theirs" } });
+    const target = folder("other", theirs);
+    assert.deepEqual(await disconnect(target), { changed: false });
+    assert.equal(fs.readFileSync(target.settingsPath, "utf8"), theirs);
+  });
+  await check("claude code: status says connected only while the settings point at this gateway", async () => {
+    const target = folder("status");
+    assert.deepEqual(await status(target), { connected: false });
+    await connect(target);
+    assert.deepEqual(await status(target), { connected: true });
+    await disconnect(target);
+    assert.deepEqual(await status(target), { connected: false });
+  });
+  fs.rmSync(sandbox, { recursive: true, force: true });
 
   await gateway.close();
   upstream.close();

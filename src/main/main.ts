@@ -1,12 +1,13 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, safeStorage, shell, Tray, type IpcMainInvokeEvent, type NativeImage } from "electron";
 import { chmod, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
-import { dirname, isAbsolute, join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { APP_VERSION, DEFAULT_SETTINGS, type AppSettings, type RequestLogEntry, type ResolvedProfile } from "../config";
 import { desktopGatewayModelId, discoverProviderModels, listCandidates, probeRoute, startGateway, type GatewayHandle } from "../gateway";
 import { deleteProfile, getProfileWithSecret, publicProfile, readSettings, readStore, resolveEnabledProfiles, saveProfile, setProfileEnabled, writeSettings } from "./store";
 import { secureStorageAvailable, secureStorageUnavailableMessage } from "./secure-storage";
 import { PROVIDERS } from "../providers";
+import { claudeCodeStatus, connectClaudeCode, disconnectClaudeCode, type ClaudeCodeTarget } from "../claude-code";
 
 const GATEWAY_PORT = 4317;
 const MAX_LOG_ENTRIES = 300;
@@ -320,6 +321,18 @@ function registerIpc(): void {
     return configureClaudeCode();
   });
 
+  ipcMain.handle("claude-code:status", async (event) => {
+    assertTrusted(event);
+    const target = claudeCodeTarget();
+    return { ...await claudeCodeStatus(target), settingsPath: target.settingsPath };
+  });
+
+  ipcMain.handle("claude-code:disconnect", async (event) => {
+    assertTrusted(event);
+    const target = claudeCodeTarget();
+    return { ...await disconnectClaudeCode(target), settingsPath: target.settingsPath };
+  });
+
   ipcMain.handle("log:list", (event) => { assertTrusted(event); return logs; });
   ipcMain.handle("log:clear", (event) => { assertTrusted(event); logs = []; return true; });
 
@@ -345,61 +358,20 @@ function registerIpc(): void {
   ipcMain.handle("window:close", (event) => { assertTrusted(event); mainWindow?.close(); });
 }
 
-async function configureClaudeCode(): Promise<{ settingsPath: string; models: number }> {
+async function configureClaudeCode(): Promise<{ settingsPath: string; models: number; backupPath?: string }> {
   const profiles = (await readStore()).profiles;
   const routes = profiles.filter((profile) => profile.enabled).flatMap((profile) => profile.models.filter((model) => model.enabled));
   if (!routes.length) throw new Error("Enable at least one model route before connecting Claude Code.");
 
-  const settingsPath = claudeCodeSettingsPath();
-  let settingsFile: Record<string, unknown> = {};
-  try {
-    const parsed: unknown = JSON.parse(await readFile(settingsPath, "utf8"));
-    if (!isRecord(parsed)) throw new Error("Claude Code settings must contain a JSON object.");
-    settingsFile = parsed;
-  } catch (error) {
-    if (!isErrno(error, "ENOENT")) throw error;
-  }
-
-  const currentEnv = settingsFile.env;
-  if (currentEnv !== undefined && !isRecord(currentEnv)) throw new Error("Claude Code settings contain an invalid env object; no changes were written.");
-  const env: Record<string, unknown> = currentEnv && isRecord(currentEnv) ? { ...currentEnv } : {};
-  env.ANTHROPIC_BASE_URL = `http://127.0.0.1:${GATEWAY_PORT}`;
-  env.ANTHROPIC_AUTH_TOKEN = await getLocalGatewayState();
-  env.CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY = "1";
-  env.ANTHROPIC_CUSTOM_HEADERS = withClaudeCodeMarker(env.ANTHROPIC_CUSTOM_HEADERS);
-  settingsFile.env = env;
-  await writeClaudeCodeSettings(settingsPath, settingsFile);
-  return { settingsPath, models: routes.length };
+  const target = claudeCodeTarget();
+  const result = await connectClaudeCode({ ...target, token: await getLocalGatewayState() });
+  return { settingsPath: target.settingsPath, models: routes.length, ...result };
 }
 
-function claudeCodeSettingsPath(): string {
+function claudeCodeTarget(): ClaudeCodeTarget {
   const configDir = process.env.CLAUDE_CONFIG_DIR?.trim();
   const root = configDir && isAbsolute(configDir) ? configDir : join(app.getPath("home"), ".claude");
-  return join(root, "settings.json");
-}
-
-function withClaudeCodeMarker(value: unknown): string {
-  if (value !== undefined && typeof value !== "string") throw new Error("Claude Code's ANTHROPIC_CUSTOM_HEADERS value must be text; no changes were written.");
-  const lines = (typeof value === "string" ? value : "").split(/\r?\n/).filter((line) => !/^\s*x-model-bridge-client\s*:/i.test(line));
-  lines.push("X-Model-Bridge-Client: claude-code");
-  return lines.filter(Boolean).join("\n");
-}
-
-async function writeClaudeCodeSettings(path: string, value: Record<string, unknown>): Promise<void> {
-  await mkdir(dirname(path), { recursive: true });
-  const temporaryPath = `${path}.${randomBytes(8).toString("hex")}.tmp`;
-  try {
-    await writeFile(temporaryPath, `${JSON.stringify(value, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
-    await rename(temporaryPath, path);
-    if (process.platform !== "win32") await chmod(path, 0o600);
-  } catch (error) {
-    await unlink(temporaryPath).catch(() => undefined);
-    throw error;
-  }
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
+  return { settingsPath: join(root, "settings.json"), baseUrl: `http://127.0.0.1:${GATEWAY_PORT}` };
 }
 
 async function getLocalGatewayState(): Promise<string> {

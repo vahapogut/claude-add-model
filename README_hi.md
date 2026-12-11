@@ -81,7 +81,7 @@ Claude Desktop configuration को वास्तविक Windows installatio
 
 - Third-party mode में Claude Desktop gateway के मॉडल इस्तेमाल करता है; Claude.ai subscription वाले मॉडल साथ में नहीं दिखते।
 - जवाब पाने के लिए Model Bridge gateway चालू रहना चाहिए।
-- Claude Code का user `settings.json` gateway token को plain text में रखता है। इस फ़ाइल को निजी रखें।
+- Claude Code का user `settings.json` gateway token को plain text में रखता है। इस फ़ाइल को निजी रखें। Claude Code पेज का **Disconnect** बटन ये settings हटा देता है; जोड़ने से पहले फ़ाइल की एक कॉपी उसी फ़ोल्डर में सहेजी जाती है।
 - मॉडल की सुविधाएँ प्रदाता पर निर्भर हैं; मॉडल जोड़ने से tools, image input या long context अपने आप नहीं मिलता।
 - Anthropic-only सुविधाएँ दूसरे API प्रारूपों में उपलब्ध न हों।
 

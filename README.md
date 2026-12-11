@@ -178,8 +178,9 @@ The Claude Desktop setup above also configures Code sessions started in Desktop.
 
 #### Claude Code terminal and IDE
 
-1. Start the gateway, then open **Claude Code** in Model Bridge and select **Configure CLI and IDE**. The app merges the gateway URL, local access token, and model discovery settings into `~/.claude/settings.json` (or the directory in `CLAUDE_CONFIG_DIR`, when set).
+1. Start the gateway, then open **Claude Code** in Model Bridge and select **Configure CLI and IDE**. The app merges the gateway URL, local access token, and model discovery settings into `~/.claude/settings.json` (or the directory in `CLAUDE_CONFIG_DIR`, when set). Before connecting, it saves a copy of the file as it was, in the same folder, named `settings.model-bridge-backup-<date>-<time>.json`.
 2. Restart the terminal or IDE session. In a terminal, start Claude Code with `claude`, enter `/model`, and choose **More models**. Enabled gateway routes appear there; restart after adding, removing, or renaming a model to refresh the list.
+3. To go back, select **Disconnect** on the same page and restart the session. It removes the settings Model Bridge added and leaves the rest of the file as it is.
 
 This is Claude Code's documented gateway integration, not reverse engineering. It applies to CLI and IDE sessions, not Claude Desktop's Code tab. The gateway token is stored as plain text in Claude Code's `settings.json` and should be kept private. An existing managed model allowlist or a `modelPicker` setting that replaces built-in options can affect which models appear.
 
@@ -214,7 +215,7 @@ A preset is a starting point, not an allowlist. Any server that speaks one of th
 - Remote providers must use HTTPS. Plain HTTP is accepted only for servers on your computer, such as Ollama.
 - Extra request headers are saved unencrypted, so keep keys in the API key field.
 - The exported file contains the gateway key. Keep it private.
-- The Claude Code CLI/IDE user settings file contains the gateway key in plain text while connected. Keep it private.
+- The Claude Code CLI/IDE user settings file contains the gateway key in plain text while connected. Keep it private. **Disconnect** removes the key from that file.
 - The window loads no remote content and has no network access of its own.
 
 ## Development

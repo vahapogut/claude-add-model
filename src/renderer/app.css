@@ -405,6 +405,8 @@ input[type="search"]::-webkit-search-cancel-button { display: none; }
 .steps p b { color: var(--text); font-weight: 600; }
 .steps p.muted { margin-top: 6px; color: var(--text3); }
 .steps .btn { margin-top: 10px; }
+.steps .btn-row { margin-top: 10px; }
+.steps .btn-row .btn { margin-top: 0; }
 
 /* ─── Modals ─── */
 .modal-backdrop { position: fixed; inset: 0; z-index: 100; display: flex; align-items: flex-start; justify-content: center; padding: 46px 24px 24px; background: rgba(0,0,0,0.62); overflow-y: auto; -webkit-app-region: no-drag; }

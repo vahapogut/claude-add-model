@@ -6,7 +6,7 @@ const MAX_MODELS = 100;
 const FORMAT_NAMES = { openai: "OpenAI compatible", responses: "OpenAI Responses", anthropic: "Anthropic", google: "Gemini" };
 const TITLES = { dashboard: "Dashboard", models: "Models", providers: "Providers", requests: "Requests", desktop: "Claude Desktop", code: "Claude Code", settings: "Settings" };
 
-const state = { profiles: [], presets: [], logs: [], settings: {}, isRunning: false, gatewayError: "", keyStorageAvailable: false, port: 4317, launchAtLoginAvailable: false };
+const state = { profiles: [], presets: [], logs: [], settings: {}, isRunning: false, gatewayError: "", keyStorageAvailable: false, port: 4317, launchAtLoginAvailable: false, claudeCode: { connected: false, settingsPath: "" } };
 const testResults = new Map(); // alias -> { ok, text }
 const testing = new Set(); // aliases with a test in flight
 const picked = new Set(); // provider model IDs ticked in the fetch list
@@ -53,6 +53,8 @@ function setTab(name) {
   for (const section of document.querySelectorAll(".section")) section.classList.toggle("active", section.id === `sec-${name}`);
   for (const item of document.querySelectorAll(".nav-item")) item.classList.toggle("active", item.dataset.tab === name);
   $("page-title").textContent = TITLES[name]; $("content").scrollTop = 0;
+  // The settings file can change outside the app, so its state is read again when the view opens.
+  if (name === "code") guard(refreshClaudeCode)();
 }
 function showModal(id) { $(id).classList.remove("hidden"); }
 function hideModals() { for (const modal of document.querySelectorAll(".modal-backdrop")) modal.classList.add("hidden"); }
@@ -404,16 +406,33 @@ async function exportConfig() {
   const result = await api.exportConfig();
   if (!result.canceled) notify(`Exported ${plural(result.models, "model")} to ${result.filePath}. Import it in Claude Desktop, then relaunch Desktop and its Code sessions.`);
 }
+function renderClaudeCode() {
+  const { connected, settingsPath } = state.claudeCode;
+  $("claude-code-state").textContent = connected ? "Connected" : "Not connected";
+  $("claude-code-state").className = `tag ${connected ? "tag-green" : "tag-muted"}`;
+  $("disconnect-claude-code").disabled = !connected;
+  $("claude-code-path").textContent = settingsPath ? `Settings file: ${settingsPath}.` : "";
+}
+async function refreshClaudeCode() {
+  state.claudeCode = await api.getClaudeCodeStatus();
+  renderClaudeCode();
+}
 async function configureClaudeCode() {
   const result = await api.configureClaudeCode();
-  notify(`Connected ${plural(result.models, "model")} to Claude Code CLI/IDE. Restart the CLI or IDE session to refresh its model picker. Settings: ${result.settingsPath}`);
+  await refreshClaudeCode();
+  notify(`Connected ${plural(result.models, "model")} to Claude Code CLI/IDE. Restart the CLI or IDE session to refresh its model picker.${result.backupPath ? ` Your earlier settings were copied to ${result.backupPath}.` : ""}`);
+}
+async function disconnectClaudeCode() {
+  const result = await api.disconnectClaudeCode();
+  await refreshClaudeCode();
+  notify(result.changed ? "Disconnected Claude Code CLI/IDE from Model Bridge. Restart the CLI or IDE session." : "Claude Code CLI/IDE was not connected to Model Bridge.");
 }
 async function refresh() {
-  const [app, presets, logs] = await Promise.all([api.getState(), api.getPresets(), api.listLog()]);
-  Object.assign(state, { profiles: app.profiles, presets, logs, settings: app.settings, isRunning: app.isRunning, gatewayError: app.gatewayError || "", keyStorageAvailable: app.keyStorageAvailable, port: app.port, launchAtLoginAvailable: app.launchAtLoginAvailable === true });
+  const [app, presets, logs, claudeCode] = await Promise.all([api.getState(), api.getPresets(), api.listLog(), api.getClaudeCodeStatus()]);
+  Object.assign(state, { claudeCode, profiles: app.profiles, presets, logs, settings: app.settings, isRunning: app.isRunning, gatewayError: app.gatewayError || "", keyStorageAvailable: app.keyStorageAvailable, port: app.port, launchAtLoginAvailable: app.launchAtLoginAvailable === true });
   $("p-preset").replaceChildren(...presets.map((preset) => h("option", { value: preset.id, text: preset.label })));
   $("app-version").textContent = `Model Bridge ${app.version}`;
-  renderSettings(); renderAll();
+  renderSettings(); renderClaudeCode(); renderAll();
 }
 
 for (const item of document.querySelectorAll(".nav-item")) item.addEventListener("click", () => setTab(item.dataset.tab));
@@ -445,6 +464,7 @@ $("export-config").addEventListener("click", guard(exportConfig));
 $("export-config-chip").addEventListener("click", guard(exportConfig));
 $("open-docs").addEventListener("click", () => api.openDocs());
 $("configure-claude-code").addEventListener("click", guard(configureClaudeCode));
+$("disconnect-claude-code").addEventListener("click", guard(disconnectClaudeCode));
 $("open-claude-code-docs").addEventListener("click", () => api.openClaudeCodeDocs());
 $("clear-log").addEventListener("click", guard(async () => { await api.clearLog(); state.logs = []; renderDashboard(); renderRequests(); }));
 

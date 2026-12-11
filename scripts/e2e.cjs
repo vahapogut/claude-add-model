@@ -11,6 +11,9 @@ const path = require("node:path");
 const root = path.join(__dirname, "..");
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "model-bridge-e2e-"));
 process.env.MODEL_BRIDGE_USER_DATA = dataDir;
+// The app writes Claude Code's settings here, never to the real file of whoever runs this.
+const claudeCodeSettings = path.join(dataDir, "claude-code", "settings.json");
+process.env.CLAUDE_CONFIG_DIR = path.dirname(claudeCodeSettings);
 // Windows keeps the profile directory locked until the process is gone, so removal is best effort:
 // whatever a run leaves behind is removed at the start of the next one.
 const removeQuietly = (dir) => { try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 150 }); } catch { /* still locked */ } };
@@ -226,6 +229,25 @@ async function run() {
     assert.equal(exported("glm-4.6").labelOverride, "GLM 4.6 (Z.AI)");
   });
   await shot("claude-desktop");
+  await check("the Configure button connects Claude Code through its settings file", async () => {
+    await tab("code");
+    assert.equal((await page("return window.modelBridge.getClaudeCodeStatus();")).settingsPath, claudeCodeSettings);
+    assert.equal(await text("#claude-code-state"), "Not connected");
+    assert.equal(await page("return document.getElementById('disconnect-claude-code').disabled;"), true);
+    await click("#configure-claude-code");
+    await until("document.getElementById('claude-code-state').textContent === 'Connected'", "Claude Code to show as connected");
+    const env = JSON.parse(fs.readFileSync(claudeCodeSettings, "utf8")).env;
+    assert.deepEqual([env.ANTHROPIC_BASE_URL, env.ANTHROPIC_AUTH_TOKEN, env.CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY], ["http://127.0.0.1:4317", token, "1"]);
+  });
+  // This run's temporary folder would be in the picture; the usual location is shown instead.
+  await page("document.getElementById('claude-code-path').textContent = 'Settings file: ~/.claude/settings.json.';");
+  await shot("claude-code-cli");
+  await check("the Disconnect button removes those settings again", async () => {
+    await click("#disconnect-claude-code");
+    await until("document.getElementById('claude-code-state').textContent === 'Not connected'", "Claude Code to show as not connected");
+    assert.deepEqual(JSON.parse(fs.readFileSync(claudeCodeSettings, "utf8")), {});
+    assert.equal(await page("return document.getElementById('disconnect-claude-code').disabled;"), true);
+  });
   await check("settings are saved and survive a reload", async () => {
     await click("[data-setting=liveDiscovery]"); await wait(300);
     assert.equal(JSON.parse(fs.readFileSync(path.join(dataDir, "settings.json"), "utf8")).liveDiscovery, true);
