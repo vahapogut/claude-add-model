@@ -74,7 +74,14 @@ async function run() {
   const text = (selector) => page(`return document.querySelector(${JSON.stringify(selector)}).textContent;`);
   const click = (selector) => page(`document.querySelector(${JSON.stringify(selector)}).click();`);
   const until = async (code, what) => { for (let i = 0; i < 80; i++) { if (await page(`return Boolean(${code});`)) return; await wait(100); } throw new Error(`Timed out waiting for ${what}.`); };
-  const listedAliases = async (token) => (await (await fetch(`http://127.0.0.1:${GATEWAY}/v1/models`, { headers: { authorization: `Bearer ${token}` } })).json()).data.map((item) => item.id);
+  // Claude Desktop only accepts Claude-shaped IDs, so the gateway and the export name each route by a hash of its provider and alias.
+  const { desktopGatewayModelId } = require(path.join(root, "dist", "gateway.js"));
+  const desktopIds = async () => new Map((await page("return window.modelBridge.getState();")).profiles.flatMap((profile) => profile.models.map((item) => [item.desktopModelId, desktopGatewayModelId(profile.id, item)])));
+  const listedAliases = async (token) => {
+    const ids = (await (await fetch(`http://127.0.0.1:${GATEWAY}/v1/models`, { headers: { authorization: `Bearer ${token}` } })).json()).data.map((item) => item.id);
+    const aliases = new Map([...(await desktopIds())].map(([alias, id]) => [id, alias]));
+    return ids.map((id) => aliases.get(id) ?? id);
+  };
   const messages = async (alias, token) => {
     const response = await fetch(`http://127.0.0.1:${GATEWAY}/v1/messages`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "anthropic-version": "2023-06-01" }, body: JSON.stringify({ model: alias, stream: true, max_tokens: 1024, messages: [{ role: "user", content: "Say hello." }] }) });
     return { status: response.status, text: await response.text() };
@@ -210,10 +217,13 @@ async function run() {
     assert.equal(config.inferenceGatewayApiKey, token);
     assert.deepEqual([config.modelDiscoveryEnabled, config.toolSearchEnabled, config.inferenceGatewayAutoModeServerChecks], [false, false, false]);
     assert.equal(config.inferenceModels.length, 9);
-    assert.deepEqual(config.inferenceModels[0], { name: "qwen3-coder", labelOverride: "Qwen3 Coder 30B (local)", behavesAs: "claude-sonnet-5" });
-    assert.deepEqual(config.inferenceModels.find((item) => item.name === "gemini-pro"), { name: "gemini-pro", labelOverride: "Gemini 3 Pro", behavesAs: "claude-opus-5-5", supports1m: true });
-    assert.equal(config.inferenceModels.find((item) => item.name === "deepseek-r1").maxEffort, "high");
-    assert.equal(config.inferenceModels.find((item) => item.name === "glm-4.6").labelOverride, "GLM 4.6 (Z.AI)");
+    assert.ok(config.inferenceModels.every((item) => /^claude-[0-9a-f]{16}$/.test(item.name)), "Every exported name must look like a Claude model ID.");
+    const ids = await desktopIds();
+    const exported = (alias) => config.inferenceModels.find((item) => item.name === ids.get(alias));
+    assert.deepEqual(config.inferenceModels[0], { name: ids.get("qwen3-coder"), labelOverride: "Qwen3 Coder 30B (local)", behavesAs: "claude-sonnet-5" });
+    assert.deepEqual(exported("gemini-pro"), { name: ids.get("gemini-pro"), labelOverride: "Gemini 3 Pro", behavesAs: "claude-opus-5-5", supports1m: true });
+    assert.equal(exported("deepseek-r1").maxEffort, "high");
+    assert.equal(exported("glm-4.6").labelOverride, "GLM 4.6 (Z.AI)");
   });
   await shot("claude-desktop");
   await check("settings are saved and survive a reload", async () => {

@@ -1,4 +1,5 @@
-export const APP_VERSION = "0.2.0";
+// Read from package.json (shipped next to dist/) so the version has a single source and cannot drift.
+export const APP_VERSION: string = (require("../package.json") as { version: string }).version;
 
 export type ApiFormat = "anthropic" | "openai" | "responses" | "google";
 export type UpstreamAuth = "bearer" | "x-api-key" | "google-api-key" | "none";
