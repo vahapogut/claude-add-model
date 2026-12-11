@@ -1,0 +1,42 @@
+name: Release
+
+# Attaches the packages a CI run already built to an existing release, so the release ships exactly what CI tested.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag of the release (draft or published) to attach the packages to
+        required: true
+        type: string
+      run_id:
+        description: ID of the CI run that built the packages
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  attach-packages:
+    name: Attach packages
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+          path: packages
+          merge-multiple: true
+      - name: Write checksums
+        working-directory: packages
+        run: |
+          sha256sum * > "$RUNNER_TEMP/SHA256SUMS.txt"
+          mv "$RUNNER_TEMP/SHA256SUMS.txt" .
+          cat SHA256SUMS.txt
+      - name: Upload to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: gh release upload "$TAG" packages/* --repo "$GITHUB_REPOSITORY" --clobber
