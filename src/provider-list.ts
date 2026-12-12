@@ -141,12 +141,16 @@ export function parseModels(value: unknown): ModelRoute[] {
     const maxEffort = EFFORTS.find((effort) => effort === item.maxEffort);
     const inputPrice = parsePrice(item.inputPrice, "Input price"); const outputPrice = parsePrice(item.outputPrice, "Output price");
     const cachedInputPrice = parsePrice(item.cachedInputPrice, "Cached input price");
+    // The lower bounds refuse "8" or "32" typed for 8K or 32K, which would cut every answer short.
+    const maxOutputTokens = parseInteger(item.maxOutputTokens, 256, 1_000_000, "Output token limit");
+    const contextWindow = parseInteger(item.contextWindow, 1024, 10_000_000, "Context window");
     const fallbacks = Array.isArray(item.fallbacks) ? [...new Set(item.fallbacks.filter((alias): alias is string => typeof alias === "string").map((alias) => alias.trim()).filter((alias) => alias && alias !== desktopModelId))].slice(0, 3) : [];
     return {
       desktopModelId, upstreamModelId, behavesAs, enabled: item.enabled !== false,
       ...(displayName ? { displayName } : {}), ...(item.supports1m === true ? { supports1m: true } : {}),
       ...(maxEffort ? { maxEffort } : {}), ...(fallbacks.length ? { fallbacks } : {}),
-      ...(inputPrice !== undefined ? { inputPrice } : {}), ...(outputPrice !== undefined ? { outputPrice } : {}), ...(cachedInputPrice !== undefined ? { cachedInputPrice } : {})
+      ...(inputPrice !== undefined ? { inputPrice } : {}), ...(outputPrice !== undefined ? { outputPrice } : {}), ...(cachedInputPrice !== undefined ? { cachedInputPrice } : {}),
+      ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}), ...(contextWindow !== undefined ? { contextWindow } : {})
     };
   });
 }

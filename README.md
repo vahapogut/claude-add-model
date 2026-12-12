@@ -52,7 +52,7 @@ It is the sister project of [antigravity-add-model](https://github.com/vahapogut
 | **One gateway, every provider** | A single gateway serves all enabled providers. Models from Ollama, OpenRouter, Gemini, and the rest can appear in both Claude Desktop and Claude Code. |
 | **Model management** | Add models by hand, or fetch the provider's list and tick the ones you want. Search, edit, duplicate, switch a model or a whole provider on and off, and set the name shown in the picker. |
 | **Connection test** | **Test** sends one short request to the model and shows the answer or the provider's error. |
-| **Per-model limits** | The Claude model it behaves like, the highest effort level, and whether a 1M-context variant is offered. |
+| **Per-model limits** | The Claude model it behaves like, the highest effort level, and whether a 1M-context variant is offered. An output token limit and a context window keep each request within what a smaller model accepts. |
 | **Retries and fallbacks** | Network errors, rate limits, and server errors are retried. If a model keeps failing before it starts answering, up to three fallback models are tried in order, across providers. |
 | **Request settings** | Extra request headers, response timeout, and retry count for each provider. |
 | **Provider list export and import** | **Export list** saves your providers and models to a file without any API key. **Import list** adds what is missing from such a file, on this or another computer, after showing you the addresses it would add. Nothing you already have is changed. |
@@ -156,6 +156,8 @@ To keep a copy of your providers and models, or to move them to another computer
 
 To see an estimated cost on the **Usage** page, open a model with **Edit** and enter its input and output prices in USD per million tokens, as your provider lists them. The cached input price is optional; without it, cached input is counted at the input price. Model Bridge has no built-in price list.
 
+Claude Desktop and Claude Code size their requests for the Claude model a route behaves like. For a model that accepts less, open it with **Edit** and enter its **Output token limit** and **Context window**, in tokens, as your provider lists them. A request that asks for more output is lowered to the limit, and to the room the prompt leaves in the window. A prompt that leaves no room for an answer is not sent: the gateway answers with the Anthropic API's "prompt is too long" error, which Claude Code responds to by compacting the conversation. If the model has fallback models, they are tried first. The size of a prompt is estimated from its length, not counted by the provider. Neither client can be told the window of a single model, so a window too small for the client's own instructions and tool list cannot be used.
+
 ### 2. Connect Claude Desktop
 
 1. In Model Bridge, open **Claude Desktop** and select **Export configuration file**.
@@ -204,7 +206,7 @@ This is Claude Code's documented gateway integration, not reverse engineering. I
 - **Claude Code CLI was verified on Windows with v2.1.216.** The gateway model appeared in `/model` and successfully answered a terminal prompt. The IDE extension setup has not been tested separately.
 - **macOS and Linux packages build in CI, but their Claude Desktop and Claude Code sessions have not yet been manually verified on those operating systems.**
 - **The gateway must be running** for Claude Desktop to answer. Turn on **Start the gateway when Model Bridge opens** and **Keep running in the tray** if you use it daily.
-- **A model is only as capable as its provider.** Listing a model does not give it tool use, image input, reasoning, or a long context window.
+- **A model is only as capable as its provider.** Listing a model does not give it tool use, image input, reasoning, or a long context window. If it accepts fewer output tokens or a shorter prompt than the Claude model it behaves like, set its output token limit and context window.
 
 ## Translation limits
 

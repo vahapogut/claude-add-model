@@ -31,7 +31,10 @@ export function anthroError(type: string, message: string): Obj { return { type:
 export function wantsThinking(body: Obj): boolean { const type = asObj(body.thinking).type; return type === "enabled" || type === "adaptive"; }
 
 export function estimateInputTokens(body: Obj): number {
-  const text = JSON.stringify({ system: body.system, messages: body.messages, tools: body.tools ?? [] });
+  // The bytes of an attached image or document are not text: a screenshot would count as tens of thousands of tokens.
+  const text = JSON.stringify({ system: body.system, messages: body.messages, tools: body.tools ?? [] }, function (this: unknown, key: string, value: unknown) {
+    return key === "data" && typeof value === "string" && asObj(this).type === "base64" ? "" : value;
+  });
   const images = (text.match(/"type"\s*:\s*"image"/g) || []).length;
   return Math.max(1, Math.ceil(text.length / 4) + images * 256);
 }

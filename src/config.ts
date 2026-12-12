@@ -22,6 +22,10 @@ export interface ModelRoute {
   outputPrice?: number;
   /** For input the provider read from its cache. The input price applies when this is not set. */
   cachedInputPrice?: number;
+  /** The most output tokens the provider accepts for this model. A request that asks for more is lowered to it. */
+  maxOutputTokens?: number;
+  /** Tokens the model takes in one request, prompt and answer together. A prompt that leaves no room for an answer is refused before it is sent. */
+  contextWindow?: number;
 }
 
 export interface ProviderProfile {

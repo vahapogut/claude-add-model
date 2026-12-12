@@ -6,6 +6,7 @@ import { pipeline } from "node:stream/promises";
 import { APP_VERSION, DEFAULT_MAX_RETRIES, DEFAULT_TIMEOUT_SEC, type ApiFormat, type ModelRoute, type ProviderProfile, type RequestLogEntry, type ResolvedProfile } from "./config";
 import { StreamAdapter, UpstreamStreamError, anthroError, array, asObj, emitCompleteAsStream, estimateInputTokens, isObj, normalizeProviderResponse, str, toProviderRequest, wantsThinking, type Obj } from "./translate";
 import { requestCost } from "./usage";
+import { applyLimits } from "./limits";
 
 const MAX_BODY_BYTES = 64 * 1024 * 1024;
 const REQUEST_TIMEOUT_MS = 30 * 60 * 1000;
@@ -28,7 +29,7 @@ export interface GatewayHandle { close(): Promise<void>; }
 export interface DiscoveryOptions { apiFormat: ApiFormat; upstreamBaseUrl: string; auth: ProviderProfile["auth"]; secret?: string; }
 export interface Candidate { resolved: ResolvedProfile; route: ModelRoute; }
 export interface ProbeResult { ok: boolean; status: number; durationMs: number; detail: string; }
-interface Outcome { response?: Response; status: number; errorBody: string; retryAfter: string | null; attempts: number; }
+interface Outcome { response?: Response; status: number; errorBody: string; retryAfter: string | null; attempts: number; /** Why the gateway itself did not send the request to this model. */ refusal?: string; }
 interface Meter { inputTokens: number; outputTokens: number; cacheReadTokens?: number; cacheWriteTokens?: number; }
 
 export async function discoverProviderModels(options: DiscoveryOptions): Promise<string[]> {
@@ -207,8 +208,12 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse,
   }
 }
 
-async function tryCandidate(candidate: Candidate, body: Obj, streaming: boolean, incoming: IncomingHttpHeaders, client: AbortSignal): Promise<Outcome> {
+async function tryCandidate(candidate: Candidate, request: Obj, streaming: boolean, incoming: IncomingHttpHeaders, client: AbortSignal): Promise<Outcome> {
   const { profile } = candidate.resolved;
+  // Each model in the chain has its own output limit and context window.
+  const limited = applyLimits(request, candidate.route);
+  if ("tooLong" in limited) return { status: 400, errorBody: "", retryAfter: null, attempts: 0, refusal: limited.tooLong };
+  const { body } = limited;
   const retries = clamp(profile.maxRetries ?? DEFAULT_MAX_RETRIES, 0, 5);
   const headerTimeoutMs = clamp(profile.timeoutSec ?? DEFAULT_TIMEOUT_SEC, 5, 1800) * 1000;
   let includeUsage = true;
@@ -330,6 +335,7 @@ function scanUsage(text: string, meter: Meter): void {
 
 function failurePayload(outcome: Outcome, candidate: Candidate): { status: number; payload: unknown; message: string } {
   const { profile, secret } = candidate.resolved;
+  if (outcome.refusal) return { status: outcome.status, payload: anthroError("invalid_request_error", outcome.refusal), message: outcome.refusal };
   if (profile.apiFormat === "anthropic" && outcome.errorBody) {
     try { const parsed: unknown = JSON.parse(outcome.errorBody); if (isObj(parsed) && parsed.type === "error") return { status: outcome.status, payload: parsed, message: str(asObj(parsed.error).message) || `HTTP ${outcome.status}` }; } catch { /* fall through to a synthesised error */ }
   }

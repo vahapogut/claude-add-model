@@ -392,6 +392,10 @@
         <div class="form-group"><label for="m-price-out">Output price</label><input class="mono" id="m-price-out" type="number" min="0" max="100000" step="any" placeholder="No price" /><div class="hint">Used for the estimate in Usage.</div></div>
         <div class="form-group"><label for="m-price-cached">Cached input price</label><input class="mono" id="m-price-cached" type="number" min="0" max="100000" step="any" placeholder="Same as input" /><div class="hint">For input read from a cache.</div></div>
       </div>
+      <div class="form-row">
+        <div class="form-group"><label for="m-max-output">Output token limit</label><input class="mono" id="m-max-output" type="number" min="256" max="1000000" step="1" placeholder="No limit" /><div class="hint">A request that asks for more output tokens is lowered to this.</div></div>
+        <div class="form-group"><label for="m-context">Context window</label><input class="mono" id="m-context" type="number" min="1024" max="10000000" step="1" placeholder="Not set" /><div class="hint">In tokens. A prompt that leaves no room for an answer is refused as too long and not sent.</div></div>
+      </div>
       <div class="check-row">
         <label class="check"><input id="m-enabled" type="checkbox" checked /><span>Enable gateway route</span></label>
         <label class="check"><input id="m-1m" type="checkbox" /><span>Offer a 1M-context variant</span></label>

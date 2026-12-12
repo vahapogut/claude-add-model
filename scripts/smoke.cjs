@@ -240,6 +240,90 @@ const lastSeen = () => seen[seen.length - 1];
     profiles[4].profile.enabled = false;
   });
 
+  // ---------- a model's output limit and context window ----------
+  const limited = [
+    { secret: "sk-up", profile: { id: "p6", providerId: "custom", label: "Limited", apiFormat: "openai", auth: "bearer", enabled: true, maxRetries: 0, upstreamBaseUrl: `http://127.0.0.1:${UP}/oa/v1`,
+        models: [route("lim-out", "plain", { maxOutputTokens: 1000 }), route("lim-window", "plain", { contextWindow: 3000 }), route("lim-both", "plain", { maxOutputTokens: 500, contextWindow: 3000 }), route("lim-small", "plain", { contextWindow: 1200, fallbacks: ["lim-out"] })] } },
+    { secret: "a-key", profile: { id: "p7", providerId: "anthropic", label: "Limited native", apiFormat: "anthropic", auth: "x-api-key", enabled: true, maxRetries: 0, upstreamBaseUrl: `http://127.0.0.1:${UP}/an`,
+        models: [route("lim-an", "claude-x", { maxOutputTokens: 4096 }), route("lim-an-tiny", "claude-x", { maxOutputTokens: 1000 })] } }
+  ];
+  profiles.push(...limited);
+  const estimate = async (body) => (await call("/v1/messages/count_tokens", { ...body, model: "oa-plain" })).json.input_tokens;
+  const sentMaxTokens = async (body) => { await call("/v1/messages", body); return lastSeen().body.max_tokens; };
+  const sentThinking = async (alias, thinking) => { await call("/v1/messages", request(alias, true, { max_tokens: 16000, thinking })); const { body } = lastSeen(); return [body.max_tokens, body.thinking]; };
+  // About 1,500 tokens: with the fixture's own prompt it leaves less than 1,024 of a 3,000-token window.
+  const longer = (extra = {}) => { const body = request("lim-window", false, extra); body.messages.push({ role: "assistant", content: "ok" }, { role: "user", content: "word ".repeat(1200) }); return body; };
+
+  await check("limits: a request asking for more output than the model's limit is lowered to it, and no other request is changed", async () => {
+    assert.equal(await sentMaxTokens(request("lim-out", false, { max_tokens: 32000 })), 1000);
+    assert.equal(await sentMaxTokens(request("lim-an", true, { max_tokens: 32000 })), 4096);
+    assert.equal(await sentMaxTokens(request("lim-out", false, { max_tokens: 800 })), 800, "a request within the limit is not raised to it");
+    assert.equal(await sentMaxTokens(request("oa-plain", false, { max_tokens: 64000 })), 64000, "a model without a limit gets what the client asked for");
+    const { max_tokens: _, ...withoutMaxTokens } = request("lim-out", false);
+    await call("/v1/messages", withoutMaxTokens);
+    assert.equal("max_tokens" in lastSeen().body, false, "max_tokens is not added to a request that has none");
+  });
+  await check("limits: a fixed thinking budget is kept below a lowered max_tokens", async () => {
+    assert.deepEqual(await sentThinking("lim-an", { type: "enabled", budget_tokens: 10000 }), [4096, { type: "enabled", budget_tokens: 2048 }]);
+    assert.deepEqual(await sentThinking("lim-an", { type: "enabled", budget_tokens: 2000 }), [4096, { type: "enabled", budget_tokens: 2000 }], "a budget that still fits is kept");
+    assert.deepEqual(await sentThinking("lim-an", { type: "adaptive" }), [4096, { type: "adaptive" }]);
+    // The Anthropic API wants 1,024 <= budget < max_tokens, so there is no valid budget under a limit of 1,000.
+    assert.deepEqual(await sentThinking("lim-an-tiny", { type: "enabled", budget_tokens: 10000 }), [1000, { type: "disabled" }]);
+    const { applyLimits } = require(path.join(__dirname, "..", "dist", "limits.js"));
+    const body = { max_tokens: 9000, thinking: { type: "enabled", budget_tokens: 8000 }, messages: [] };
+    assert.equal(applyLimits(body, { desktopModelId: "x", maxOutputTokens: 1500 }).body.thinking.budget_tokens, 1024);
+    assert.deepEqual([body.max_tokens, body.thinking.budget_tokens], [9000, 8000], "the client's own request is left as it came: a fallback model has other limits");
+    const plain = { max_tokens: 9000, messages: [] };
+    assert.deepEqual([applyLimits(plain, { desktopModelId: "x", maxOutputTokens: 1500 }).body.max_tokens, plain.max_tokens], [1500, 9000]);
+  });
+  await check("limits: max_tokens is kept within the room the prompt leaves in the model's context window", async () => {
+    const prompt = await estimate(request("lim-window", false));
+    assert.ok(prompt > 100 && prompt < 1900, `the fixture prompt is estimated at ${prompt} tokens`);
+    assert.equal(await sentMaxTokens(request("lim-window", false, { max_tokens: 32000 })), 3000 - prompt);
+    assert.equal(await sentMaxTokens(request("lim-window", false, { max_tokens: 200 })), 200);
+    assert.equal(await sentMaxTokens(request("lim-both", false, { max_tokens: 32000 })), 500, "the smaller of the output limit and the room applies");
+  });
+  await check("limits: a prompt that leaves no room for an answer is refused in the words clients shorten a conversation on, and the provider is not called", async () => {
+    const prompt = await estimate(longer());
+    assert.ok(prompt > 3000 - 1024 && prompt < 3000, `the longer prompt is estimated at ${prompt} tokens`);
+    const calls = seen.length; const logged = logs.length;
+    const { status, json } = await call("/v1/messages", longer({ max_tokens: 32000 }));
+    assert.deepEqual([status, json.type, json.error.type], [400, "error", "invalid_request_error"]);
+    const [, tokens, maximum] = /^prompt is too long: (\d+) tokens > (\d+) maximum/.exec(json.error.message) ?? [];
+    assert.deepEqual([Number(tokens), Number(maximum)], [prompt, 3000 - 1024], json.error.message);
+    assert.match(json.error.message, /"lim-window" .*3000 tokens/);
+    assert.equal(seen.length, calls, "the provider must not be called");
+    const entry = logs[logs.length - 1];
+    assert.deepEqual([logs.length - logged, entry.model, entry.status, entry.attempts], [1, "lim-window", 400, 0]);
+    assert.match(entry.error, /^prompt is too long/);
+    // A request that asks for less than is left is not refused.
+    assert.equal(await sentMaxTokens(longer({ max_tokens: 300 })), 300);
+    const huge = longer({ max_tokens: 300 }); huge.messages.push({ role: "assistant", content: "ok" }, { role: "user", content: "word ".repeat(4000) });
+    const refused = await call("/v1/messages", { ...huge, stream: true });
+    assert.equal(refused.status, 400);
+    assert.match(refused.json.error.message, /^prompt is too long: \d+ tokens > 2700 maximum/);
+  });
+  await check("limits: a model too small for the prompt hands over to its fallback, which has its own limit", async () => {
+    const { status } = await call("/v1/messages", request("lim-small", false, { max_tokens: 4096 }));
+    assert.equal(status, 200);
+    assert.equal(lastSeen().body.max_tokens, 1000);
+    const entry = logs[logs.length - 1];
+    assert.deepEqual([entry.model, entry.fallbackFrom, entry.attempts], ["lim-out", "lim-small", 1]);
+  });
+  await check("estimate: the bytes of an attached image or document are not counted as prompt text", async () => {
+    const plain = request("oa-plain", false);
+    const base = await estimate(plain);
+    const attached = request("oa-plain", false);
+    attached.messages[2].content[0].content[1].source.data = "A".repeat(400000);
+    assert.equal(await estimate(attached), base, "a large image is estimated like a small one");
+    attached.messages[2].content.push({ type: "document", source: { type: "base64", media_type: "application/pdf", data: "A".repeat(400000) } });
+    assert.ok(await estimate(attached) < base + 100, "a document's bytes are not counted either");
+    const text = request("oa-plain", false);
+    text.messages[1].content[2].input = { data: "x".repeat(4000) };
+    assert.ok(await estimate(text) >= base + 990, "text that a tool call names data is still counted");
+  });
+  profiles.splice(profiles.indexOf(limited[0]), limited.length);
+
   // ---------- usage and cost on each logged request ----------
   await check("usage: a request logs cached tokens and an estimated cost from the model's prices", async () => {
     await call("/v1/messages", request("oa-plain", false));
@@ -435,7 +519,7 @@ const lastSeen = () => seen[seen.length - 1];
   const savedList = [
     { id: uuid(1), providerId: "openrouter", label: "OpenRouter", apiFormat: "openai", auth: "bearer", upstreamBaseUrl: "https://openrouter.ai/api/v1", enabled: true,
       headers: { "X-Title": "Model Bridge" }, timeoutSec: 120, maxRetries: 1, secretCiphertext: CIPHERTEXT,
-      models: [listed("kimi-k2", { displayName: "Kimi K2", maxEffort: "high", supports1m: true, fallbacks: ["qwen"], inputPrice: 0.6, outputPrice: 2.5, cachedInputPrice: 0.15 }), listed("glm", { enabled: false })] },
+      models: [listed("kimi-k2", { displayName: "Kimi K2", maxEffort: "high", supports1m: true, fallbacks: ["qwen"], inputPrice: 0.6, outputPrice: 2.5, cachedInputPrice: 0.15, maxOutputTokens: 16384, contextWindow: 262144 }), listed("glm", { enabled: false })] },
     { id: uuid(2), providerId: "ollama", label: "Ollama", apiFormat: "openai", auth: "none", upstreamBaseUrl: "http://127.0.0.1:11434/v1", enabled: false, models: [listed("qwen")] }
   ];
   const exported = (profiles = savedList) => lists().buildProviderList(profiles, new Date("2026-12-12T08:00:00Z"));
@@ -493,6 +577,16 @@ const lastSeen = () => seen[seen.length - 1];
     assert.equal(readList({ ...file, providers: [{ ...file.providers[1], label: joined }] })[0].label, joined, "joiners inside a name are kept");
     for (const label of ["Safe\n\nhttps://safe.example", "Safe \u202E", "Sa\u2028fe", "x".repeat(101)]) broken({ label }, /: Provider name must be a single line of at most 100 characters\.$/);
     for (const upstreamBaseUrl of ["https://safe.example/v1\n.evil.example", "https://safe.example/v1 x", "https://safe.example/\u202Ev1", `https://safe.example/${"v".repeat(2000)}`]) broken({ upstreamBaseUrl }, /: Provider API URL must be a single line without spaces, at most 2000 characters\.$/);
+  });
+  await check("providers: a model's output limit and context window are whole numbers of tokens within a range, or left empty", () => {
+    const parsed = (extra) => lists().parseModels([listed("m", extra)])[0];
+    // The model editor sends what was typed, so text is accepted and an empty field means no limit.
+    assert.deepEqual(parsed({ maxOutputTokens: "8192", contextWindow: "32768" }), listed("m", { maxOutputTokens: 8192, contextWindow: 32768 }));
+    assert.deepEqual(parsed({ maxOutputTokens: "", contextWindow: "" }), listed("m"));
+    assert.deepEqual(parsed({ maxOutputTokens: 256, contextWindow: 1024 }), listed("m", { maxOutputTokens: 256, contextWindow: 1024 }));
+    // "8" or "32" typed for 8K or 32K would cut every answer short, so it is refused.
+    for (const maxOutputTokens of [8, 255, 1000001, 4096.5, "lots"]) assert.throws(() => parsed({ maxOutputTokens }), /^Error: Output token limit must be a whole number between 256 and 1000000\.$/);
+    for (const contextWindow of [32, 1023, 10000001, 0.5, "big"]) assert.throws(() => parsed({ contextWindow }), /^Error: Context window must be a whole number between 1024 and 10000000\.$/);
   });
   await check("providers: a key or an odd id written into the file is not taken over", () => {
     const { file } = exported();

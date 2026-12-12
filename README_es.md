@@ -35,7 +35,7 @@ Este proyecto es independiente, no está afiliado a Anthropic ni cuenta con su r
 | Una puerta de enlace local | Conecta todos los proveedores y modelos habilitados. |
 | Gestión de modelos | Añade modelos manualmente o descúbrelos; busca, edita, duplica y activa o desactiva modelos y proveedores. |
 | Prueba de conexión | Envía una solicitud breve y muestra la respuesta o el error del proveedor. |
-| Opciones por modelo | Configura el alias, el comportamiento de Claude, el esfuerzo máximo y la opción de contexto de 1 M. |
+| Opciones por modelo | Configura el alias, el comportamiento de Claude, el esfuerzo máximo y la opción de contexto de 1 M. Un límite de tokens de salida y una ventana de contexto mantienen cada solicitud dentro de lo que acepta un modelo más pequeño. |
 | Reintentos y alternativas | Reintenta errores de red, límites de velocidad y errores del servidor; puede probar hasta tres modelos alternativos antes de que empiece la respuesta. |
 | Panel | Consulta solicitudes, tokens, duración y errores; las últimas 300 solicitudes solo se guardan en memoria. |
 | Uso y coste estimado | Totales por día y modelo (solicitudes, errores y tokens) guardados en tu equipo durante 365 días. Con los precios del modelo se muestra un coste estimado. Nunca se guardan los mensajes ni las respuestas. |

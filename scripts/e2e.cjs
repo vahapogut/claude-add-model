@@ -43,6 +43,7 @@ const check = async (name, fn) => { try { await fn(); console.log(`  ok  ${name}
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // ---------- fake model servers ----------
+const received = [];
 const fake = http.createServer((req, res) => {
   let raw = "";
   req.on("data", (chunk) => (raw += chunk));
@@ -50,6 +51,7 @@ const fake = http.createServer((req, res) => {
     const body = raw ? JSON.parse(raw) : {};
     const json = (status, value) => { res.writeHead(status, { "content-type": "application/json" }); res.end(JSON.stringify(value)); };
     if (req.url === "/releases/latest") { release.hits++; return release.status === 200 ? json(200, { tag_name: release.tag, html_url: `https://github.com/vahapogut/claude-add-model/releases/tag/${release.tag}` }) : json(release.status, { message: "Server Error" }); }
+    if (req.method === "POST") received.push(body);
     if (req.method === "GET") return json(200, { data: ["qwen3-coder:30b", "deepseek-r1:32b", "llava:13b", "gemma3:27b", "codestral:22b", "llama3.3:70b", "mistral-small3.2:24b", "phi4:14b"].map((id) => ({ id })) });
     await wait(180 + Math.floor(Math.random() * 520));
     if (body.model === "phi4-mini") return json(404, { error: { message: "model 'phi4-mini' not found, try pulling it first" } });
@@ -68,7 +70,7 @@ const fake = http.createServer((req, res) => {
 const model = (alias, upstream, extra = {}) => ({ desktopModelId: alias, upstreamModelId: upstream, behavesAs: "claude-sonnet-5", enabled: true, ...extra });
 const demo = [
   { label: "Ollama", providerPreset: "ollama", apiFormat: "openai", auth: "none", upstreamBaseUrl: `http://127.0.0.1:${UP}/v1`,
-    models: [model("qwen3-coder", "qwen3-coder:30b", { displayName: "Qwen3 Coder 30B (local)" }), model("deepseek-r1", "deepseek-r1:32b", { displayName: "DeepSeek R1 32B (local)", maxEffort: "high" }), model("phi-mini", "phi4-mini", { displayName: "Phi-4 Mini" }), model("llava", "llava:13b", { enabled: false })] },
+    models: [model("qwen3-coder", "qwen3-coder:30b", { displayName: "Qwen3 Coder 30B (local)", maxOutputTokens: 8192, contextWindow: 32768 }), model("deepseek-r1", "deepseek-r1:32b", { displayName: "DeepSeek R1 32B (local)", maxEffort: "high" }), model("phi-mini", "phi4-mini", { displayName: "Phi-4 Mini" }), model("llava", "llava:13b", { enabled: false })] },
   { label: "LM Studio", providerPreset: "lmstudio", apiFormat: "openai", auth: "none", upstreamBaseUrl: `http://localhost:${UP}/lm/v1`, maxRetries: 1,
     models: [model("devstral", "mistralai/devstral-small-2", { displayName: "Devstral Small", fallbacks: ["qwen3-coder"] })] },
   { label: "OpenRouter", providerPreset: "openrouter", apiFormat: "openai", auth: "bearer", secret: "demo-key-not-real", upstreamBaseUrl: "https://openrouter.ai/api/v1", headers: { "X-Title": "Model Bridge" },
@@ -185,13 +187,13 @@ async function run() {
   await check("a model can be edited in its window", async () => {
     await click('.mm-row[data-alias="glm-4.6"] [data-action=edit]');
     assert.deepEqual(await page("return ['model-modal-title', 'm-alias', 'm-fallbacks'].map((id) => { const el = document.getElementById(id); return el.value ?? el.textContent; });"), ["Edit model", "glm-4.6", "kimi-k2"]);
-    await page("document.getElementById('m-name').value = 'GLM 4.6 (Z.AI)'; document.getElementById('m-price-in').value = '0.6'; document.getElementById('m-price-out').value = '2.2'; document.getElementById('m-price-cached').value = '0.11';");
+    await page("document.getElementById('m-name').value = 'GLM 4.6 (Z.AI)'; document.getElementById('m-price-in').value = '0.6'; document.getElementById('m-price-out').value = '2.2'; document.getElementById('m-price-cached').value = '0.11'; document.getElementById('m-max-output').value = '16384'; document.getElementById('m-context').value = '200000';");
     await shot("model-editor");
     await click("#m-save");
     await until("document.getElementById('model-modal').classList.contains('hidden')", "the model window to close");
     const state = await page("return window.modelBridge.getState();");
     const saved = state.profiles.find((profile) => profile.label === "OpenRouter").models[1];
-    assert.deepEqual([saved.displayName, saved.inputPrice, saved.outputPrice, saved.cachedInputPrice], ["GLM 4.6 (Z.AI)", 0.6, 2.2, 0.11]);
+    assert.deepEqual([saved.displayName, saved.inputPrice, saved.outputPrice, saved.cachedInputPrice, saved.maxOutputTokens, saved.contextWindow], ["GLM 4.6 (Z.AI)", 0.6, 2.2, 0.11, 16384, 200000]);
     assert.equal(state.profiles.find((profile) => profile.label === "OpenRouter").hasKey, true);
   });
   await check("Discover models lists the provider's models and adds the selected ones", async () => {
@@ -318,6 +320,47 @@ async function run() {
     await until("document.getElementById('claude-code-state').textContent === 'Not connected'", "Claude Code to show as not connected");
     assert.deepEqual(JSON.parse(fs.readFileSync(claudeCodeSettings, "utf8")), {});
     assert.equal(await page("return document.getElementById('disconnect-claude-code').disabled;"), true);
+  });
+  // ---------- a model's output limit and context window ----------
+  const gemma = async () => (await page("return window.modelBridge.getState();")).profiles.find((profile) => profile.label === "Ollama").models.find((item) => item.desktopModelId === "gemma3:27b");
+  const ask = async (body) => {
+    const response = await fetch(`http://127.0.0.1:${GATEWAY}/v1/messages`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "anthropic-version": "2023-06-01" }, body: JSON.stringify({ model: "gemma3:27b", stream: false, ...body }) });
+    return { status: response.status, json: await response.json() };
+  };
+  await check("a model's output limit and context window are set in its window and shown on its row", async () => {
+    await tab("models");
+    assert.match(await text('.mm-row[data-alias="qwen3-coder"] .mm-name'), /output up to 8,192.*32,768-token window/);
+    await click('.mm-row[data-alias="gemma3:27b"] [data-action=edit]');
+    assert.deepEqual(await page("return ['m-max-output', 'm-context'].map((id) => document.getElementById(id).value);"), ["", ""]);
+    // "8" typed for 8K is not a context window.
+    await page("document.getElementById('m-max-output').value = '2048'; document.getElementById('m-context').value = '8';");
+    await click("#m-save"); await wait(400);
+    assert.equal(await page("return document.getElementById('model-modal').classList.contains('hidden');"), false, "the window stays open on a value that is out of range");
+    assert.equal((await gemma()).contextWindow, undefined);
+    // The rule does not depend on the form: the app refuses the value however it arrives.
+    const ollama = (await page("return window.modelBridge.getState();")).profiles.find((item) => item.label === "Ollama");
+    const broken = { ...ollama, models: ollama.models.map((item) => item.desktopModelId === "gemma3:27b" ? { ...item, contextWindow: 8 } : item) };
+    assert.equal(await page(`try { await window.modelBridge.saveProfile(${JSON.stringify(broken)}); return ""; } catch (error) { return error.message; }`), "Context window must be a whole number between 1024 and 10000000.");
+    await page("document.getElementById('m-context').value = '8192';");
+    await click("#m-save");
+    await until("document.getElementById('model-modal').classList.contains('hidden')", "the model window to close");
+    assert.deepEqual([(await gemma()).maxOutputTokens, (await gemma()).contextWindow], [2048, 8192]);
+    assert.match(await text('.mm-row[data-alias="gemma3:27b"] .mm-name'), /output up to 2,048.*8,192-token window/);
+    await click('.mm-row[data-alias="gemma3:27b"] [data-action=edit]');
+    assert.deepEqual(await page("return ['m-max-output', 'm-context'].map((id) => document.getElementById(id).value);"), ["2048", "8192"]);
+    await click("#model-modal [data-close]");
+  });
+  await check("a request for more output than the limit reaches the provider lowered, and a prompt too long for the window never reaches it", async () => {
+    const short = await ask({ max_tokens: 32000, messages: [{ role: "user", content: "Say hello." }] });
+    assert.equal(short.status, 200);
+    assert.deepEqual([received[received.length - 1].model, received[received.length - 1].max_tokens], ["gemma3:27b", 2048]);
+    const calls = received.length;
+    const long = await ask({ max_tokens: 32000, messages: [{ role: "user", content: "word ".repeat(8000) }] });
+    assert.equal(long.status, 400);
+    assert.match(long.json.error.message, /^prompt is too long: \d+ tokens > 7168 maximum/);
+    assert.equal(received.length, calls, "the provider must not be called");
+    await tab("requests");
+    await until("document.getElementById('log-body').textContent.includes('prompt is too long')", "the refused request to be listed");
   });
   // ---------- provider list file ----------
   const listFile = path.join(dataDir, "providers.json");

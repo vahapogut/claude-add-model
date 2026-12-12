@@ -201,6 +201,8 @@ function modelRow(profile, model) {
         model.enabled ? null : tag("Disabled", "muted"),
         model.supports1m ? tag("1M context", "blue") : null,
         model.maxEffort ? tag(`effort up to ${model.maxEffort}`, "yellow") : null,
+        model.maxOutputTokens ? tag(`output up to ${formatNumber(model.maxOutputTokens)}`, "yellow") : null,
+        model.contextWindow ? tag(`${formatNumber(model.contextWindow)}-token window`, "blue") : null,
         model.fallbacks?.length ? tag(`falls back to ${model.fallbacks.join(", ")}`, "accent") : null),
       h("div", { class: "mm-id" }, h("span", { text: model.upstreamModelId }), ` behaves like ${model.behavesAs}`),
       result ? h("div", { class: `mm-result${result.ok ? "" : " failed"}`, text: result.text }) : null),
@@ -413,6 +415,7 @@ function openModelModal({ profileId, alias, fetch } = {}) {
   $("m-behavior").value = model?.behavesAs ?? DEFAULT_BEHAVIOR; $("m-effort").value = model?.maxEffort ?? "";
   $("m-fallbacks").value = (model?.fallbacks ?? []).join(", "); $("m-1m").checked = model?.supports1m === true; $("m-enabled").checked = model ? model.enabled : true;
   $("m-price-in").value = model?.inputPrice ?? ""; $("m-price-out").value = model?.outputPrice ?? ""; $("m-price-cached").value = model?.cachedInputPrice ?? "";
+  $("m-max-output").value = model?.maxOutputTokens ?? ""; $("m-context").value = model?.contextWindow ?? "";
   $("m-fetch").classList.toggle("hidden", Boolean(model)); $("m-picker").classList.add("hidden"); fetched = []; picked.clear(); setModelResult(null);
   showModal("model-modal");
   if (fetch) guard(fetchProviderModels)(); else $("m-upstream").focus();
@@ -426,7 +429,8 @@ async function saveModel() {
     upstreamModelId, displayName: $("m-name").value.trim(), desktopModelId: $("m-alias").value.trim() || uniqueAlias(aliasFrom(upstreamModelId), [], previous),
     behavesAs: $("m-behavior").value.trim() || DEFAULT_BEHAVIOR, maxEffort: $("m-effort").value, supports1m: $("m-1m").checked, enabled: $("m-enabled").checked,
     fallbacks: $("m-fallbacks").value.split(",").map((alias) => alias.trim()).filter(Boolean),
-    inputPrice: $("m-price-in").value, outputPrice: $("m-price-out").value, cachedInputPrice: $("m-price-cached").value
+    inputPrice: $("m-price-in").value, outputPrice: $("m-price-out").value, cachedInputPrice: $("m-price-cached").value,
+    maxOutputTokens: $("m-max-output").value, contextWindow: $("m-context").value
   };
   if (!previous && profile.models.length >= MAX_MODELS) throw new Error(`A provider holds at most ${MAX_MODELS} models.`);
   await saveProfileWith(profile, { models: previous ? profile.models.map((item) => item.desktopModelId === previous ? model : item) : [...profile.models, model] });
