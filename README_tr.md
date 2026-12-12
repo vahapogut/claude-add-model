@@ -59,6 +59,7 @@ Aynı işi Google Antigravity için yapan [antigravity-add-model](https://github
 | **Kullanım ve tahmini maliyet** | Her gün ve model için istek, hata ve girdi, önbellekten okunan girdi ve çıktı token sayıları; bilgisayarında 365 gün saklanır. Modele fiyat girersen tahmini maliyeti de gösterir. İstemler ve yanıtlar hiçbir zaman saklanmaz. |
 | **Arka planda çalışma** | Gateway uygulamayla birlikte başlayabilir, sistem tepsisinde çalışmayı sürdürebilir ve oturum açıldığında açılabilir. |
 | **Güncelleme bildirimi** | Uygulama açıldığında ve günde bir kez GitHub'da daha yeni bir sürüm olup olmadığına bakar; varsa **Settings** sayfasında sürüm sayfasının bağlantısıyla haber verir. Hiçbir şeyi kendiliğinden indirmez veya kurmaz; kontrol kapatılabilir. |
+| **Sağlayıcı listesini dışa ve içe aktarma** | **Export list**, sağlayıcılarını ve modellerini hiçbir API anahtarı olmadan bir dosyaya kaydeder. **Import list**, ekleyeceği adresleri gösterdikten sonra o dosyada olup sende eksik olanları bu bilgisayarda veya başka birinde ekler. Var olan hiçbir şey değiştirilmez. |
 | **36 hazır ayar** | Barındırılan ve yerel sağlayıcılar için URL, biçim ve kimlik doğrulama dolu gelir. Üçü de düzenlenebilir. |
 | **Dört API biçimi** | Anthropic Messages, OpenAI Chat Completions, OpenAI Responses ve Google Gemini `generateContent`. |
 

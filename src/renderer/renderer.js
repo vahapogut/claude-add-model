@@ -47,7 +47,9 @@ const formatCost = (value) => value === undefined ? "–" : value >= 1 ? `$${val
 const dayKey = (date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 const formatDuration = (ms) => ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`;
 const failed = (entry) => entry.status >= 400 && entry.status !== 499;
-const listedModels = () => state.profiles.filter((profile) => profile.enabled).flatMap((profile) => profile.models.filter((model) => model.enabled).map((model) => ({ profile, model })));
+/** A provider imported from a list arrives without its key. Its models are not offered to clients until one is saved. */
+const needsKey = (profile) => profile.auth !== "none" && !profile.hasKey;
+const listedModels = () => state.profiles.filter((profile) => profile.enabled && !needsKey(profile)).flatMap((profile) => profile.models.filter((model) => model.enabled).map((model) => ({ profile, model })));
 const profileById = (id) => state.profiles.find((profile) => profile.id === id);
 
 function notify(message, error = false) {
@@ -225,7 +227,7 @@ function renderModels() {
     host.append(h("div", { class: `mm-group${profile.enabled ? "" : " off"}`, dataset: { id: profile.id } },
       h("div", { class: "mm-group-head" },
         h("div", {},
-          h("div", { class: "mm-group-title", text: `${profile.label} · ${enabled}/${profile.models.length} enabled${profile.enabled ? "" : " · group disabled"}` }),
+          h("div", { class: "mm-group-title", text: `${profile.label} · ${enabled}/${profile.models.length} enabled${profile.enabled ? "" : " · group disabled"}${needsKey(profile) ? " · API key missing" : ""}` }),
           h("div", { class: "mm-group-url", text: profile.upstreamBaseUrl })),
         h("div", { class: "btn-row" },
           button("Discover models", () => openModelModal({ profileId: profile.id, fetch: true }), { action: "discover" }),
@@ -237,7 +239,7 @@ function renderModels() {
 }
 
 function providerCard(profile) {
-  const listed = profile.models.filter((model) => model.enabled).length; const noAuth = profile.auth === "none";
+  const listed = profile.models.filter((model) => model.enabled).length; const noAuth = profile.auth === "none"; const keyless = needsKey(profile);
   const keyInput = h("input", { class: "input", type: "password", autocomplete: "new-password", disabled: noAuth, placeholder: noAuth ? "No API key required" : profile.hasKey ? "Configured — leave empty to keep" : "Enter API key", "aria-label": `${profile.label} API key` });
   const urlInput = h("input", { class: "input mono", type: "url", value: profile.upstreamBaseUrl, "aria-label": `${profile.label} base URL` });
   const save = guard(async () => {
@@ -246,7 +248,7 @@ function providerCard(profile) {
   });
   return h("div", { class: `provider-config-card${profile.enabled ? "" : " off"}`, dataset: { id: profile.id } },
     h("h4", {}, h("span", { class: "pc-emblem", text: profile.label.slice(0, 2).toUpperCase() }), h("span", { class: "pc-name", text: profile.label }), tag(FORMAT_NAMES[profile.apiFormat] || profile.apiFormat, "accent")),
-    h("div", { class: "pc-meta", text: `${listed} of ${plural(profile.models.length, "model")} listed${profile.enabled ? "" : ", provider disabled"}` }),
+    h("div", { class: `pc-meta${keyless ? " warn" : ""}`, text: `${keyless ? `API key missing · ${plural(profile.models.length, "model")} not listed` : `${listed} of ${plural(profile.models.length, "model")} listed`}${profile.enabled ? "" : ", provider disabled"}` }),
     h("label", {}, "API key", h("small", { class: profile.hasKey ? "ok" : "", text: noAuth ? "not required" : profile.hasKey ? "✓ configured" : "○ not set" })),
     keyInput,
     h("label", {}, "Base URL"),
@@ -261,6 +263,7 @@ function renderProviders() {
   const visible = state.profiles.filter((profile) => matches(profile.label, profile.upstreamBaseUrl, FORMAT_NAMES[profile.apiFormat]));
   $("provider-grid").replaceChildren(...visible.map(providerCard));
   $("provider-empty").classList.toggle("hidden", state.profiles.length > 0);
+  $("export-providers").disabled = state.profiles.length === 0;
 }
 
 function renderRequests() {
@@ -475,6 +478,23 @@ async function exportConfig() {
   const result = await api.exportConfig();
   if (!result.canceled) notify(`Exported ${plural(result.models, "model")} to ${result.filePath}. Import it in Claude Desktop, then relaunch Desktop and its Code sessions.`);
 }
+async function exportProviders() {
+  const result = await api.exportProviders();
+  if (result.canceled) return;
+  const left = result.headersLeftOut;
+  notify(`Exported ${plural(result.providers, "provider")} and ${plural(result.models, "model")} to ${result.filePath}. API keys are not in the file.${left ? ` ${plural(left, "extra header")} that may hold a key ${left === 1 ? "was" : "were"} left out too.` : ""}`);
+}
+async function importProviders() {
+  const result = await api.importProviders();
+  if (result.canceled) return;
+  state.profiles = result.profiles; renderAll();
+  const aliases = result.skipped.map((item) => item.alias);
+  const left = aliases.length ? ` Left out ${plural(aliases.length, "model")} (${aliases.slice(0, 5).join(", ")}${aliases.length > 5 ? ", …" : ""}): the alias is already in use, or the provider is full.` : "";
+  if (!result.providers && !result.models) { notify(`Everything in this file is already in your list.${left}`); return; }
+  const what = [result.providers ? plural(result.providers, "provider") : "", result.models ? plural(result.models, "model") : ""].filter(Boolean).join(" and ");
+  const keys = result.needKey ? ` ${plural(result.needKey, "provider")} ${result.needKey === 1 ? "needs" : "need"} an API key: enter it on ${result.needKey === 1 ? "its card" : "their cards"} in Providers.` : "";
+  notify(`Imported ${what}.${keys}${left}`);
+}
 function renderClaudeCode() {
   const { connected, settingsPath } = state.claudeCode;
   $("claude-code-state").textContent = connected ? "Connected" : "Not connected";
@@ -531,6 +551,8 @@ $("add-provider").addEventListener("click", () => openProviderModal());
 $("add-provider-chip").addEventListener("click", () => openProviderModal());
 $("export-config").addEventListener("click", guard(exportConfig));
 $("export-config-chip").addEventListener("click", guard(exportConfig));
+$("export-providers").addEventListener("click", guard(exportProviders));
+$("import-providers").addEventListener("click", guard(importProviders));
 $("open-docs").addEventListener("click", () => api.openDocs());
 $("configure-claude-code").addEventListener("click", guard(configureClaudeCode));
 $("disconnect-claude-code").addEventListener("click", guard(disconnectClaudeCode));

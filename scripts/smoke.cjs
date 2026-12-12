@@ -1,6 +1,6 @@
 // Smoke check: runs the built gateway against fake providers on loopback,
 // the Claude Code settings writer and the usage history against a temporary folder,
-// and the update check against a fake release server.
+// the provider list file, and the update check against a fake release server.
 // Usage: npm run smoke
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -426,6 +426,134 @@ const lastSeen = () => seen[seen.length - 1];
     assert.equal(usage().requestCost({ inputPrice: 0, outputPrice: 0 }, tokens), 0);
   });
   fs.rmSync(sandbox, { recursive: true, force: true });
+
+  // ---------- provider list file ----------
+  const lists = () => require(path.join(__dirname, "..", "dist", "provider-list.js"));
+  const uuid = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+  const listed = (alias, extra = {}) => ({ desktopModelId: alias, upstreamModelId: `vendor/${alias}`, behavesAs: "claude-sonnet-5", enabled: true, ...extra });
+  const CIPHERTEXT = "Q0lQSEVSVEVYVA==";
+  const savedList = [
+    { id: uuid(1), providerId: "openrouter", label: "OpenRouter", apiFormat: "openai", auth: "bearer", upstreamBaseUrl: "https://openrouter.ai/api/v1", enabled: true,
+      headers: { "X-Title": "Model Bridge" }, timeoutSec: 120, maxRetries: 1, secretCiphertext: CIPHERTEXT,
+      models: [listed("kimi-k2", { displayName: "Kimi K2", maxEffort: "high", supports1m: true, fallbacks: ["qwen"], inputPrice: 0.6, outputPrice: 2.5, cachedInputPrice: 0.15 }), listed("glm", { enabled: false })] },
+    { id: uuid(2), providerId: "ollama", label: "Ollama", apiFormat: "openai", auth: "none", upstreamBaseUrl: "http://127.0.0.1:11434/v1", enabled: false, models: [listed("qwen")] }
+  ];
+  const exported = (profiles = savedList) => lists().buildProviderList(profiles, new Date("2026-12-12T08:00:00Z"));
+  const readList = (value) => lists().readProviderList(typeof value === "string" ? value : JSON.stringify(value));
+  const refused = (value, pattern) => assert.throws(() => readList(value), (error) => { assert.match(error.message, pattern); return true; });
+  const plan = (existing, incoming, newId = () => { throw new Error("no new id is needed here"); }) => lists().planImport(existing, incoming, newId);
+
+  await check("providers: the exported list holds every provider and model setting, and no key", () => {
+    const { file, headersLeftOut } = exported();
+    assert.deepEqual([file.format, file.version, file.exportedAt, headersLeftOut], ["model-bridge-providers", 1, "2026-12-12T08:00:00.000Z", 0]);
+    const { secretCiphertext, ...openRouter } = savedList[0];
+    assert.deepEqual(file.providers, [openRouter, savedList[1]]);
+    assert.equal(/secret|Q0lQSEVSVEVYVA/i.test(JSON.stringify(file)), false);
+  });
+  await check("providers: an extra header that looks like a credential is left out of the export and counted", () => {
+    const { file, headersLeftOut } = exported([
+      { ...savedList[1], headers: { "X-Title": "Mine", Authorization: "Bearer sk-live-1", "X-Api-Key": "sk-live-2", Cookie: "id=sk-live-3", "X-Auth-Token": "sk-live-4" } },
+      { ...savedList[0], headers: { "api-key": "sk-live-5" } }
+    ]);
+    assert.equal(headersLeftOut, 5);
+    assert.deepEqual(file.providers[0].headers, { "X-Title": "Mine" });
+    assert.equal("headers" in file.providers[1], false);
+    assert.equal(JSON.stringify(file).includes("sk-live"), false);
+  });
+  await check("providers: an exported list reads back as the same providers", () => {
+    const { file } = exported();
+    assert.deepEqual(readList(JSON.stringify(file, null, 2)), file.providers);
+    assert.deepEqual(readList(`\uFEFF${JSON.stringify(file)}`), file.providers, "a byte order mark added by a text editor is skipped");
+  });
+  await check("providers: a file that is not a provider list is refused, and the reason is said", () => {
+    const { file } = exported();
+    refused("{ not json", /not a Model Bridge provider list/);
+    refused([file], /not a Model Bridge provider list/);
+    refused({ ...file, format: "something-else" }, /not a Model Bridge provider list/);
+    refused({ ...file, providers: {} }, /not a Model Bridge provider list/);
+    refused({ inferenceProvider: "gateway", inferenceGatewayApiKey: "x", inferenceModels: [] }, /Claude Desktop configuration/);
+    refused({ ...file, version: 2 }, /newer version of Model Bridge/);
+    refused({ ...file, providers: [] }, /no providers in this file/);
+    refused({ ...file, providers: Array.from({ length: 201 }, (_, i) => ({ ...file.providers[1], label: `P${i}`, models: [] })) }, /at most 200 providers/);
+  });
+  await check("providers: a provider in the file that breaks a rule is refused by its place and name", () => {
+    const { file } = exported();
+    const broken = (patch, pattern) => refused({ ...file, providers: [file.providers[1], { ...file.providers[0], ...patch }] }, pattern);
+    broken({ upstreamBaseUrl: "http://example.com/v1" }, /^Provider 2 \(OpenRouter\): Remote providers must use HTTPS/);
+    broken({ apiFormat: "soap" }, /^Provider 2 \(OpenRouter\): Choose a supported provider API format/);
+    broken({ auth: "basic" }, /^Provider 2 \(OpenRouter\): Choose a supported provider authentication method/);
+    broken({ label: " " }, /^Provider 2: Provider name is required/);
+    broken({ headers: { Host: "evil.example" } }, /^Provider 2 \(OpenRouter\): The header "Host" is managed by the gateway/);
+    broken({ timeoutSec: 1 }, /^Provider 2 \(OpenRouter\): Timeout must be a whole number/);
+    broken({ models: [listed("a b")] }, /^Provider 2 \(OpenRouter\): Desktop aliases can use/);
+    broken({ models: [listed("same"), listed("SAME")] }, /^Provider 2 \(OpenRouter\): Desktop model aliases must be unique within a provider/);
+    refused({ ...file, providers: [file.providers[0], "OpenRouter"] }, /^Provider 2: /);
+    // The name and the address are shown in the question asked before importing, so neither may break out of its line or hide what follows.
+    const joined = "کتاب‌ها 👨‍💻";
+    assert.equal(readList({ ...file, providers: [{ ...file.providers[1], label: joined }] })[0].label, joined, "joiners inside a name are kept");
+    for (const label of ["Safe\n\nhttps://safe.example", "Safe \u202E", "Sa\u2028fe", "x".repeat(101)]) broken({ label }, /: Provider name must be a single line of at most 100 characters\.$/);
+    for (const upstreamBaseUrl of ["https://safe.example/v1\n.evil.example", "https://safe.example/v1 x", "https://safe.example/\u202Ev1", `https://safe.example/${"v".repeat(2000)}`]) broken({ upstreamBaseUrl }, /: Provider API URL must be a single line without spaces, at most 2000 characters\.$/);
+  });
+  await check("providers: a key or an odd id written into the file is not taken over", () => {
+    const { file } = exported();
+    const [provider] = readList({ ...file, providers: [{ ...file.providers[0], secretCiphertext: CIPHERTEXT, secret: "sk-live", hasKey: true }] });
+    assert.deepEqual(provider, file.providers[0]);
+    assert.equal(readList({ ...file, providers: [{ ...file.providers[0], id: "../../profiles" }] })[0].id, "");
+    const { id, ...withoutId } = file.providers[0];
+    assert.equal(readList({ ...file, providers: [withoutId] })[0].id, "");
+  });
+  await check("providers: importing into an empty list adds every provider with its id and says which need a key", () => {
+    const { file } = exported();
+    const result = plan([], file.providers);
+    assert.deepEqual(result.profiles, file.providers);
+    assert.deepEqual(result.added, [
+      { label: "OpenRouter", upstreamBaseUrl: "https://openrouter.ai/api/v1", models: 2, needsKey: true },
+      { label: "Ollama", upstreamBaseUrl: "http://127.0.0.1:11434/v1", models: 1, needsKey: false }
+    ]);
+    assert.deepEqual([result.extended, result.skipped], [[], []]);
+  });
+  await check("providers: importing adds only what is missing and changes nothing that is there", () => {
+    const { file } = exported();
+    const mine = [{ ...savedList[0], label: "My OpenRouter", upstreamBaseUrl: "https://openrouter.ai/api/v1/chat/completions", enabled: false, models: [{ ...savedList[0].models[0], displayName: "Renamed here" }] }];
+    const result = plan(mine, file.providers);
+    assert.deepEqual(result.profiles, [{ ...mine[0], models: [mine[0].models[0], savedList[0].models[1]] }, file.providers[1]]);
+    assert.equal(result.profiles[0].secretCiphertext, CIPHERTEXT);
+    assert.deepEqual([result.added.map((item) => item.label), result.extended, result.skipped], [["Ollama"], [{ label: "My OpenRouter", models: 1 }], []]);
+    assert.equal(mine[0].models.length, 1, "the list that was passed in must stay as it was");
+  });
+  await check("providers: a provider with the same name and address is the same provider, whatever its id", () => {
+    const { file } = exported();
+    const result = plan(savedList, [{ ...file.providers[1], id: uuid(9), label: "ollama", models: [listed("qwen"), listed("llava")] }]);
+    assert.deepEqual([result.profiles.length, result.added, result.extended], [2, [], [{ label: "Ollama", models: 1 }]]);
+    assert.deepEqual(result.profiles[1].models.map((item) => item.desktopModelId), ["qwen", "llava"]);
+    assert.equal(result.profiles[1].id, uuid(2));
+  });
+  await check("providers: a model whose alias another provider already uses is left out and reported", () => {
+    const { file } = exported();
+    const local = (id, label, port, models) => ({ ...file.providers[1], id, label, upstreamBaseUrl: `http://127.0.0.1:${port}/v1`, models });
+    const result = plan(savedList, [local(uuid(5), "LM Studio", 1234, [listed("Kimi-K2"), listed("phi")]), local(uuid(6), "Jan", 1337, [listed("PHI")])]);
+    assert.deepEqual(result.profiles.slice(2).map((item) => item.models.map((route) => route.desktopModelId)), [["phi"], []]);
+    assert.deepEqual(result.skipped, [{ alias: "Kimi-K2", provider: "LM Studio", usedBy: "OpenRouter" }, { alias: "PHI", provider: "Jan", usedBy: "LM Studio" }]);
+    assert.deepEqual(result.added.map((item) => [item.label, item.models]), [["LM Studio", 1], ["Jan", 0]]);
+  });
+  await check("providers: a provider that arrives without a usable id gets a new one", () => {
+    const { file } = exported();
+    const result = plan(savedList, [{ ...file.providers[1], id: "", label: "Elsewhere", upstreamBaseUrl: "http://127.0.0.1:9/v1", models: [] }], () => uuid(77));
+    assert.deepEqual(result.profiles.map((item) => item.id), [uuid(1), uuid(2), uuid(77)]);
+  });
+  await check("providers: a provider keeps at most 100 models", () => {
+    const full = [{ ...savedList[1], models: Array.from({ length: 99 }, (_, i) => listed(`m${i}`)) }];
+    const result = plan(full, [{ ...savedList[1], models: [listed("x1"), listed("x2"), listed("x3")] }]);
+    assert.equal(result.profiles[0].models.length, 100);
+    assert.deepEqual(result.skipped, [{ alias: "x2", provider: "Ollama" }, { alias: "x3", provider: "Ollama" }]);
+    assert.deepEqual(result.extended, [{ label: "Ollama", models: 1 }]);
+  });
+  await check("providers: importing the same list again adds nothing", () => {
+    const { file } = exported();
+    const first = plan([], file.providers);
+    const again = plan(first.profiles, file.providers);
+    assert.deepEqual([again.profiles, again.added, again.extended, again.skipped], [first.profiles, [], [], []]);
+  });
 
   // ---------- update check ----------
   const update = () => require(path.join(__dirname, "..", "dist", "update.js"));

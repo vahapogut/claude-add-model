@@ -174,12 +174,16 @@
     <section class="section" id="sec-providers">
       <div class="form-section">
         <div class="section-head">
-          <div><h3>Provider connections</h3><p>Saved API keys use your operating system's secure keychain and are sent only to their configured providers when needed.</p></div>
-          <button class="btn btn-primary" id="add-provider" type="button">Add provider</button>
+          <div><h3>Provider connections</h3><p>Saved API keys use your operating system's secure keychain and are sent only to their configured providers when needed. <b>Export list</b> saves your providers and models to a file without the keys; <b>Import list</b> adds what is missing from such a file, here or on another computer.</p></div>
+          <div class="btn-row">
+            <button class="btn" id="import-providers" type="button">Import list</button>
+            <button class="btn" id="export-providers" type="button">Export list</button>
+            <button class="btn btn-primary" id="add-provider" type="button">Add provider</button>
+          </div>
         </div>
         <div class="notice hidden" id="storage-warning">Protected storage is unavailable, so API keys cannot be saved. Set up the system keychain, then restart Model Bridge.</div>
         <div class="provider-config-grid" id="provider-grid"></div>
-        <div class="empty-state hidden" id="provider-empty"><p>No providers yet</p><span class="sub">Add one to connect its models to Claude Desktop.</span></div>
+        <div class="empty-state hidden" id="provider-empty"><p>No providers yet</p><span class="sub">Add one to connect its models to Claude Desktop, or import a list you exported earlier.</span></div>
       </div>
     </section>
 

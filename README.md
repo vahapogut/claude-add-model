@@ -55,6 +55,7 @@ It is the sister project of [antigravity-add-model](https://github.com/vahapogut
 | **Per-model limits** | The Claude model it behaves like, the highest effort level, and whether a 1M-context variant is offered. |
 | **Retries and fallbacks** | Network errors, rate limits, and server errors are retried. If a model keeps failing before it starts answering, up to three fallback models are tried in order, across providers. |
 | **Request settings** | Extra request headers, response timeout, and retry count for each provider. |
+| **Provider list export and import** | **Export list** saves your providers and models to a file without any API key. **Import list** adds what is missing from such a file, on this or another computer, after showing you the addresses it would add. Nothing you already have is changed. |
 | **Dashboard and requests** | Totals for requests, tokens, median duration, and errors, plus the latest 300 requests with result, duration, token counts, retries, and fallbacks. Kept in memory only. |
 | **Usage and estimated cost** | Requests, errors, and input, cached, and output tokens for each day and model, kept on your computer for 365 days. Set a model's prices to see an estimated cost. Prompts and answers are never stored. |
 | **Runs in the background** | The gateway can start with the app, keep running in the tray, and open when you sign in. |
@@ -151,6 +152,8 @@ The [CI workflow](https://github.com/vahapogut/claude-add-model/actions/workflow
 
 Aliases must be unique across all providers, because Claude Desktop identifies a model by its alias.
 
+To keep a copy of your providers and models, or to move them to another computer, select **Export list** on the **Providers** page. The file holds no API keys. **Import list** adds the providers and models that are missing and leaves the ones you have as they are; a model whose alias is already in use is left out. An imported provider that needs an API key is marked **API key missing**, and its models are not listed until you enter the key on its card.
+
 To see an estimated cost on the **Usage** page, open a model with **Edit** and enter its input and output prices in USD per million tokens, as your provider lists them. The cached input price is optional; without it, cached input is counted at the input price. Model Bridge has no built-in price list.
 
 ### 2. Connect Claude Desktop
@@ -225,7 +228,8 @@ A preset is a starting point, not an allowlist. Any server that speaks one of th
 - Provider API keys and the gateway key are encrypted at rest with the operating system's secure keychain through Electron `safeStorage`. On Linux, a GNOME Keyring, KWallet, or compatible Secret Service must be available; insecure fallback storage is rejected. Provider keys are sent to their configured endpoint only when its models are used, and the window never receives saved keys.
 - Remote providers must use HTTPS. Plain HTTP is accepted only for servers on your computer, such as Ollama.
 - Extra request headers are saved unencrypted, so keep keys in the API key field.
-- The exported file contains the gateway key. Keep it private.
+- The exported Claude Desktop configuration file contains the gateway key. Keep it private.
+- An exported provider list holds provider names, API URLs, models, and settings, but no API keys. Extra request headers whose names suggest a credential, such as `Authorization` or `X-Api-Key`, are left out as well. Before a list is imported, Model Bridge shows the API URLs it would add. Requests for those models, and any key you enter for them, go to those addresses, so import only a file you trust.
 - The Claude Code CLI/IDE user settings file contains the gateway key in plain text while connected. Keep it private. **Disconnect** removes the key from that file.
 - Usage totals are saved unencrypted in `usage.json` in the app's data folder. They hold dates, provider and model names, counts, and estimated cost, never prompts or answers. **Clear history** on the **Usage** page empties the file.
 - With **Check for a new version automatically** on (the default), Model Bridge asks GitHub's API for the latest release when it opens and once a day. The request carries no version, identifier, or data about your providers and usage; GitHub sees your IP address, as with any request. Nothing is downloaded or installed, and the link in the notice only ever opens this project's release pages. Turn the check off in **Settings**.

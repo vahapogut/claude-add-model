@@ -40,6 +40,7 @@ Este proyecto es independiente, no está afiliado a Anthropic ni cuenta con su r
 | Panel | Consulta solicitudes, tokens, duración y errores; las últimas 300 solicitudes solo se guardan en memoria. |
 | Uso y coste estimado | Totales por día y modelo (solicitudes, errores y tokens) guardados en tu equipo durante 365 días. Con los precios del modelo se muestra un coste estimado. Nunca se guardan los mensajes ni las respuestas. |
 | Aviso de actualización | Comprueba en GitHub si hay una versión más reciente al abrir la app y una vez al día, y lo indica en **Settings** con un enlace a la página de la versión. Nunca descarga ni instala nada, y la comprobación se puede desactivar. |
+| Exportar e importar la lista de proveedores | **Export list** guarda tus proveedores y modelos en un archivo sin ninguna clave de API. **Import list** añade lo que falta desde ese archivo, en este u otro equipo, después de mostrarte las direcciones que añadiría. No cambia nada de lo que ya tienes. |
 | Proveedores preconfigurados | 36 opciones locales y alojadas. Admite Anthropic Messages, OpenAI Chat Completions, OpenAI Responses y Gemini `generateContent`. |
 | Ejecución en segundo plano | El gateway puede iniciarse con la aplicación, permanecer en la bandeja y abrirse al iniciar sesión. |
 

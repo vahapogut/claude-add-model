@@ -1,18 +1,20 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, safeStorage, shell, Tray, type IpcMainInvokeEvent, type NativeImage } from "electron";
-import { chmod, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
-import { isAbsolute, join } from "node:path";
+import { basename, isAbsolute, join } from "node:path";
 import { APP_VERSION, DEFAULT_SETTINGS, type AppSettings, type RequestLogEntry, type ResolvedProfile } from "../config";
 import { desktopGatewayModelId, discoverProviderModels, listCandidates, probeRoute, startGateway, type GatewayHandle } from "../gateway";
-import { deleteProfile, getProfileWithSecret, publicProfile, readSettings, readStore, resolveEnabledProfiles, saveProfile, setProfileEnabled, writeSettings } from "./store";
+import { deleteProfile, getProfileWithSecret, importProviders, publicProfile, readSettings, readStore, resolveEnabledProfiles, saveProfile, setProfileEnabled, writeSettings } from "./store";
 import { secureStorageAvailable, secureStorageUnavailableMessage } from "./secure-storage";
 import { PROVIDERS } from "../providers";
 import { claudeCodeStatus, connectClaudeCode, disconnectClaudeCode, type ClaudeCodeTarget } from "../claude-code";
 import { UsageHistory } from "../usage";
 import { RELEASES_PAGE, UpdateChecker } from "../update";
+import { buildProviderList, readProviderList } from "../provider-list";
 
 const GATEWAY_PORT = 4317;
 const MAX_LOG_ENTRIES = 300;
+const MAX_PROVIDER_LIST_BYTES = 2 * 1024 * 1024;
 const CONFIG_DOCS = "https://claude.com/docs/third-party/claude-desktop/in-app-configuration";
 const CLAUDE_CODE_DOCS = "https://code.claude.com/docs/en/llm-gateway-protocol";
 
@@ -214,8 +216,13 @@ async function syncProfiles(): Promise<void> {
 
 async function publicProfiles() { return (await readStore()).profiles.map(publicProfile); }
 
+/** Providers whose models a client can use: switched on and, when the provider needs a key, with one saved. */
+async function usableProfiles() {
+  return (await readStore()).profiles.filter((profile) => profile.enabled && (profile.auth === "none" || Boolean(profile.secretCiphertext)));
+}
+
 async function buildDesktopConfig(): Promise<Record<string, unknown>> {
-  const routes = (await readStore()).profiles.filter((profile) => profile.enabled).flatMap((profile) => profile.models.filter((model) => model.enabled).map((model) => ({ profileId: profile.id, model })));
+  const routes = (await usableProfiles()).flatMap((profile) => profile.models.filter((model) => model.enabled).map((model) => ({ profileId: profile.id, model })));
   if (!routes.length) throw new Error("Enable at least one model route before exporting.");
   const config: Record<string, unknown> = {
     inferenceProvider: "gateway",
@@ -329,6 +336,56 @@ function registerIpc(): void {
     return { canceled: false, filePath: result.filePath, models };
   });
 
+  ipcMain.handle("providers:export", async (event) => {
+    assertTrusted(event);
+    const { file, headersLeftOut } = buildProviderList((await readStore()).profiles, new Date());
+    if (!file.providers.length) throw new Error("Add a provider before exporting the list.");
+    const owner = mainWindow;
+    if (!owner) throw new Error("The application window is not available.");
+    const result = await dialog.showSaveDialog(owner, {
+      title: "Export provider list",
+      defaultPath: `model-bridge-providers-${file.exportedAt.slice(0, 10)}.json`,
+      filters: [{ name: "Model Bridge provider list", extensions: ["json"] }]
+    });
+    if (result.canceled || !result.filePath) return { canceled: true };
+    await writeFile(result.filePath, `${JSON.stringify(file, null, 2)}\n`, "utf8");
+    return { canceled: false, filePath: result.filePath, providers: file.providers.length, models: file.providers.reduce((sum, provider) => sum + provider.models.length, 0), headersLeftOut };
+  });
+
+  ipcMain.handle("providers:import", async (event) => {
+    assertTrusted(event);
+    const owner = mainWindow;
+    if (!owner) throw new Error("The application window is not available.");
+    const picked = await dialog.showOpenDialog(owner, { title: "Import provider list", properties: ["openFile"], filters: [{ name: "Model Bridge provider list", extensions: ["json"] }] });
+    const filePath = picked.filePaths[0];
+    if (picked.canceled || !filePath) return { canceled: true };
+    if ((await stat(filePath)).size > MAX_PROVIDER_LIST_BYTES) throw new Error("This file is too large to be a provider list.");
+    const incoming = readProviderList(await readFile(filePath, "utf8"));
+    // The file may come from someone else, so the addresses it adds are shown before anything is saved.
+    const { plan, saved } = await importProviders(incoming, async (planned) => {
+      const models = [...planned.added, ...planned.extended].reduce((sum, item) => sum + item.models, 0);
+      const what = [planned.added.length ? plural(planned.added.length, "provider") : "", models ? plural(models, "model") : ""].filter(Boolean).join(" and ");
+      const lines = [
+        ...planned.added.map((item) => `${item.label} — ${item.upstreamBaseUrl} (${plural(item.models, "model")}${item.needsKey ? ", needs an API key" : ""})`),
+        ...planned.extended.map((item) => `${item.label}: ${plural(item.models, "model")} added to the provider you already have`)
+      ];
+      const shown = lines.length > 12 ? [...lines.slice(0, 12), `…and ${lines.length - 12} more`] : lines;
+      const choice = await dialog.showMessageBox(owner, {
+        type: "question", title: "Import provider list", buttons: ["Import", "Cancel"], defaultId: 0, cancelId: 1, noLink: true,
+        message: `Add ${what} to Model Bridge?`,
+        detail: `${basename(filePath)}\n\n${shown.join("\n")}\n\n${planned.skipped.length ? `${plural(planned.skipped.length, "model")} will be left out: the alias is already in use, or the provider is full.\n\n` : ""}Requests for these models, and any API key you enter for them, are sent to the addresses above. Import only a file you trust. Nothing you already have is changed.`
+      });
+      return choice.response === 0;
+    });
+    const nothingNew = !plan.added.length && !plan.extended.length;
+    if (!saved && !nothingNew) return { canceled: true };
+    if (saved) await syncProfiles();
+    return {
+      canceled: false, providers: plan.added.length, models: [...plan.added, ...plan.extended].reduce((sum, item) => sum + item.models, 0),
+      needKey: plan.added.filter((item) => item.needsKey).length, skipped: plan.skipped, profiles: await publicProfiles()
+    };
+  });
+
   ipcMain.handle("claude-code:configure", async (event) => {
     assertTrusted(event);
     return configureClaudeCode();
@@ -383,8 +440,7 @@ function registerIpc(): void {
 }
 
 async function configureClaudeCode(): Promise<{ settingsPath: string; models: number; backupPath?: string }> {
-  const profiles = (await readStore()).profiles;
-  const routes = profiles.filter((profile) => profile.enabled).flatMap((profile) => profile.models.filter((model) => model.enabled));
+  const routes = (await usableProfiles()).flatMap((profile) => profile.models.filter((model) => model.enabled));
   if (!routes.length) throw new Error("Enable at least one model route before connecting Claude Code.");
 
   const target = claudeCodeTarget();
@@ -416,5 +472,6 @@ async function getLocalGatewayState(): Promise<string> {
   return token;
 }
 
+function plural(count: number, word: string): string { return `${count} ${word}${count === 1 ? "" : "s"}`; }
 function messageOf(error: unknown): string { return error instanceof Error ? error.message : "The local gateway could not be started."; }
 function isErrno(error: unknown, code: string): boolean { return typeof error === "object" && error !== null && "code" in error && (error as NodeJS.ErrnoException).code === code; }

@@ -1,17 +1,15 @@
 import { app, safeStorage } from "electron";
 import { randomUUID } from "node:crypto";
-import { isIP } from "node:net";
 import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { DEFAULT_SETTINGS, type ApiFormat, type AppSettings, type EffortLevel, type ModelRoute, type ProviderProfile, type ResolvedProfile, type UpstreamAuth } from "../config";
+import { DEFAULT_SETTINGS, type AppSettings, type ModelRoute, type ProviderProfile, type ResolvedProfile } from "../config";
+import { isRecord, parseAuth, parseFormat, parseHeaders, parseInteger, parseModels, planImport, textField, validateUpstreamUrl, type ImportPlan } from "../provider-list";
 import { secureStorageAvailable, secureStorageUnavailableMessage } from "./secure-storage";
 
 interface StoredProfile extends ProviderProfile { secretCiphertext?: string; }
 interface StoreData { version: 3; profiles: StoredProfile[]; }
 export type PublicProfile = ProviderProfile & { hasKey: boolean };
 
-const EFFORTS: readonly EffortLevel[] = ["low", "medium", "high", "xhigh", "max"];
-const BLOCKED_HEADERS = new Set(["host", "content-length", "content-type", "connection", "transfer-encoding", "accept-encoding"]);
 const storePath = () => join(app.getPath("userData"), "profiles.json");
 const settingsPath = () => join(app.getPath("userData"), "settings.json");
 
@@ -63,7 +61,9 @@ export async function saveProfile(input: unknown): Promise<PublicProfile> {
     if (!secureStorageAvailable()) throw new Error(secureStorageUnavailableMessage());
     secretCiphertext = safeStorage.encryptString(secret).toString("base64");
   }
-  if (auth !== "none" && !secretCiphertext) throw new Error("Enter an API key for this provider.");
+  // A provider that came from an imported list has no key yet. It can still be edited before one is entered.
+  const keylessBefore = existing !== undefined && existing.auth !== "none" && !existing.secretCiphertext;
+  if (auth !== "none" && !secretCiphertext && !keylessBefore) throw new Error("Enter an API key for this provider.");
 
   const saved: StoredProfile = {
     id: existing?.id ?? randomUUID(), providerId, label, apiFormat, auth, upstreamBaseUrl, models,
@@ -88,6 +88,15 @@ export async function deleteProfile(id: string): Promise<void> {
   const store = await readStore();
   store.profiles = store.profiles.filter((profile) => profile.id !== id);
   await writeStore(store);
+}
+
+/** Adds what a provider list file holds and the saved list lacks. `confirm` is shown the plan before anything is saved; nothing is asked when there is nothing to add. */
+export async function importProviders(incoming: ProviderProfile[], confirm: (plan: ImportPlan<StoredProfile>) => Promise<boolean>): Promise<{ plan: ImportPlan<StoredProfile>; saved: boolean }> {
+  const plan = planImport((await readStore()).profiles, incoming, randomUUID);
+  if (!plan.added.length && !plan.extended.length) return { plan, saved: false };
+  if (!await confirm(plan)) return { plan, saved: false };
+  await writeStore({ version: 3, profiles: plan.profiles });
+  return { plan, saved: true };
 }
 
 export async function getProfileWithSecret(id: string): Promise<ResolvedProfile> {
@@ -171,77 +180,4 @@ function parseStoredProfile(value: unknown, version: number): StoredProfile {
   return { ...profile, ...(typeof value.secretCiphertext === "string" ? { secretCiphertext: value.secretCiphertext } : {}) };
 }
 
-function parseModels(value: unknown): ModelRoute[] {
-  // A provider may be saved before any of its models is added.
-  if (!Array.isArray(value) || value.length > 100) throw new Error("A provider holds at most 100 models.");
-  return value.map((item) => {
-    if (!isRecord(item)) throw new Error("A model route is invalid.");
-    const desktopModelId = textField(item.desktopModelId, "Desktop model alias");
-    const upstreamModelId = textField(item.upstreamModelId, "Provider model ID");
-    const behavesAs = textField(item.behavesAs, "Claude model behavior");
-    if (desktopModelId.length > 128 || upstreamModelId.length > 256) throw new Error("Model IDs are too long.");
-    if (!/^[\w][\w./:@+-]*$/.test(desktopModelId)) throw new Error("Desktop aliases can use letters, numbers, dot, slash, colon, underscore, plus, and hyphen.");
-    const displayName = typeof item.displayName === "string" ? item.displayName.trim().slice(0, 64) : "";
-    const maxEffort = EFFORTS.find((effort) => effort === item.maxEffort);
-    const inputPrice = parsePrice(item.inputPrice, "Input price"); const outputPrice = parsePrice(item.outputPrice, "Output price");
-    const cachedInputPrice = parsePrice(item.cachedInputPrice, "Cached input price");
-    const fallbacks = Array.isArray(item.fallbacks) ? [...new Set(item.fallbacks.filter((alias): alias is string => typeof alias === "string").map((alias) => alias.trim()).filter((alias) => alias && alias !== desktopModelId))].slice(0, 3) : [];
-    return {
-      desktopModelId, upstreamModelId, behavesAs, enabled: item.enabled !== false,
-      ...(displayName ? { displayName } : {}), ...(item.supports1m === true ? { supports1m: true } : {}),
-      ...(maxEffort ? { maxEffort } : {}), ...(fallbacks.length ? { fallbacks } : {}),
-      ...(inputPrice !== undefined ? { inputPrice } : {}), ...(outputPrice !== undefined ? { outputPrice } : {}), ...(cachedInputPrice !== undefined ? { cachedInputPrice } : {})
-    };
-  });
-}
-
-function parseHeaders(value: unknown): Record<string, string> | undefined {
-  if (!isRecord(value)) return undefined;
-  const entries = Object.entries(value);
-  if (entries.length > 20) throw new Error("Add at most 20 custom headers.");
-  const headers: Record<string, string> = {};
-  for (const [name, raw] of entries) {
-    if (typeof raw !== "string" || !/^[A-Za-z0-9-]{1,64}$/.test(name) || /[\r\n]/.test(raw) || raw.length > 2000) throw new Error(`The custom header "${name}" is not valid.`);
-    if (BLOCKED_HEADERS.has(name.toLowerCase())) throw new Error(`The header "${name}" is managed by the gateway and cannot be overridden.`);
-    headers[name] = raw.trim();
-  }
-  return Object.keys(headers).length ? headers : undefined;
-}
-
-/** USD per million tokens. An empty field means no price. */
-function parsePrice(value: unknown, label: string): number | undefined {
-  if (value === undefined || value === null || value === "") return undefined;
-  const number = typeof value === "number" ? value : Number(value);
-  if (!Number.isFinite(number) || number < 0 || number > 100000) throw new Error(`${label} must be a number from 0 to 100000.`);
-  return number;
-}
-
-function parseInteger(value: unknown, min: number, max: number, label: string): number | undefined {
-  if (value === undefined || value === null || value === "") return undefined;
-  const number = typeof value === "number" ? value : Number(value);
-  if (!Number.isInteger(number) || number < min || number > max) throw new Error(`${label} must be a whole number between ${min} and ${max}.`);
-  return number;
-}
-
-function parseFormat(value: unknown): ApiFormat {
-  if (value === "anthropic" || value === "openai" || value === "responses" || value === "google") return value;
-  throw new Error("Choose a supported provider API format.");
-}
-function parseAuth(value: unknown): UpstreamAuth {
-  if (value === "bearer" || value === "x-api-key" || value === "google-api-key" || value === "none") return value;
-  throw new Error("Choose a supported provider authentication method.");
-}
-function validateUpstreamUrl(value: string): void {
-  let url: URL;
-  try { url = new URL(value); } catch { throw new Error("Provider API URL must be a complete URL."); }
-  if (url.username || url.password || url.search || url.hash) throw new Error("Provider URL cannot contain credentials, a query, or a fragment.");
-  const host = url.hostname.toLowerCase().replace(/^\[/, "").replace(/\]$/, "");
-  const loopback = host === "localhost" || host.endsWith(".localhost") || (isIP(host) === 4 && host.startsWith("127.")) || host === "::1";
-  if (url.protocol !== "https:" && !(url.protocol === "http:" && loopback)) throw new Error("Remote providers must use HTTPS. HTTP is allowed only on loopback.");
-}
-function textField(value: unknown, label: string): string {
-  if (typeof value !== "string" || !value.trim()) throw new Error(`${label} is required.`);
-  return value.trim();
-}
-function isRecord(value: unknown): value is Record<string, unknown> { return typeof value === "object" && value !== null && !Array.isArray(value); }
 function isErrno(error: unknown, code: string): boolean { return typeof error === "object" && error !== null && "code" in error && (error as NodeJS.ErrnoException).code === code; }

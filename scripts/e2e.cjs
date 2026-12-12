@@ -319,6 +319,94 @@ async function run() {
     assert.deepEqual(JSON.parse(fs.readFileSync(claudeCodeSettings, "utf8")), {});
     assert.equal(await page("return document.getElementById('disconnect-claude-code').disabled;"), true);
   });
+  // ---------- provider list file ----------
+  const listFile = path.join(dataDir, "providers.json");
+  const asked = { questions: [], answer: 1, file: listFile };
+  dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [asked.file] });
+  dialog.showMessageBox = async (_owner, options) => { asked.questions.push(options); return { response: asked.answer }; };
+  const savedProfiles = async () => (await page("return window.modelBridge.getState();")).profiles;
+  const provider = async (label) => (await savedProfiles()).find((profile) => profile.label === label);
+  const cardOf = (label) => `[...document.querySelectorAll('.provider-config-card')].find((item) => item.querySelector('.pc-name').textContent === ${JSON.stringify(label)})`;
+  const toastStarts = (start) => until(`document.getElementById('toast').textContent.startsWith(${JSON.stringify(start)})`, `the message "${start}…"`);
+  let openRouter;
+  await check("Export list saves every provider and model to a file that holds no key", async () => {
+    let options;
+    dialog.showSaveDialog = async (_owner, given) => { options = given; return { canceled: false, filePath: listFile }; };
+    await tab("providers"); await click("#export-providers");
+    await toastStarts("Exported 5 providers");
+    assert.match(await text("#toast"), /^Exported 5 providers and 11 models to .+providers\.json\. API keys are not in the file\.$/);
+    assert.match(options.defaultPath, /^model-bridge-providers-\d{4}-\d{2}-\d{2}\.json$/);
+    const raw = fs.readFileSync(listFile, "utf8"); const list = JSON.parse(raw);
+    assert.deepEqual([list.format, list.version, list.providers.map((item) => item.models.length)], ["model-bridge-providers", 1, [6, 1, 2, 1, 1]]);
+    const ciphertexts = JSON.parse(fs.readFileSync(path.join(dataDir, "profiles.json"), "utf8")).profiles.map((profile) => profile.secretCiphertext).filter(Boolean);
+    assert.equal(ciphertexts.length, 3);
+    assert.equal([...ciphertexts, "demo-key-not-real", "secretCiphertext", "hasKey", token].some((value) => raw.includes(value)), false);
+  });
+  await check("Import list asks before it adds anything, and adds nothing when the answer is no", async () => {
+    openRouter = await provider("OpenRouter");
+    await page(`window.confirm = () => true; ${cardOf("OpenRouter")}.querySelector('[data-action=delete]').click();`);
+    await until("document.querySelectorAll('.provider-config-card').length === 4", "the provider to be deleted");
+    await click("#import-providers");
+    for (let i = 0; i < 50 && !asked.questions.length; i++) await wait(100);
+    await wait(300);
+    const [question] = asked.questions;
+    assert.deepEqual([asked.questions.length, question.buttons, question.cancelId], [1, ["Import", "Cancel"], 1]);
+    assert.equal(question.message, "Add 1 provider and 2 models to Model Bridge?");
+    assert.match(question.detail, /OpenRouter — https:\/\/openrouter\.ai\/api\/v1\/chat\/completions \(2 models, needs an API key\)/);
+    assert.equal((await savedProfiles()).length, 4);
+  });
+  await check("Import list adds the missing provider with its id and without a key, and its models are not listed yet", async () => {
+    asked.answer = 0;
+    await click("#import-providers");
+    await toastStarts("Imported 1 provider");
+    assert.equal(await text("#toast"), "Imported 1 provider and 2 models. 1 provider needs an API key: enter it on its card in Providers.");
+    const added = await provider("OpenRouter");
+    assert.deepEqual([added.id, added.hasKey, added.enabled, added.models.map((item) => item.desktopModelId), added.headers], [openRouter.id, false, true, ["kimi-k2", "glm-4.6"], { "X-Title": "Model Bridge" }]);
+    assert.equal(await count(".provider-config-card"), 5);
+    assert.match(await page(`return ${cardOf("OpenRouter")}.textContent;`), /API key missing/);
+    assert.equal(await text("#models-badge"), "7");
+    assert.equal((await listedAliases(token)).some((alias) => /kimi|glm/.test(alias)), false);
+    const target = path.join(dataDir, "export-without-keyless.json");
+    dialog.showSaveDialog = async () => ({ canceled: false, filePath: target });
+    assert.equal((await page("return window.modelBridge.exportConfig();")).models, 7);
+    assert.equal(JSON.parse(fs.readFileSync(target, "utf8")).inferenceModels.length, 7);
+  });
+  await check("an imported provider can be changed before it has a key, and its models are listed once the key is saved", async () => {
+    await tab("models");
+    assert.match(await page(`return ${group("OpenRouter")}.querySelector('.mm-group-title').textContent;`), /API key missing$/);
+    await click('.mm-row[data-alias="glm-4.6"] [data-action=toggle]');
+    await until(`document.querySelector('.mm-row[data-alias="glm-4.6"]').classList.contains('off')`, "the model to be switched off");
+    assert.equal((await provider("OpenRouter")).hasKey, false);
+    await tab("providers");
+    await page(`const card = ${cardOf("OpenRouter")}; card.querySelector('input[type=password]').value = 'demo-key-not-real'; card.querySelector('[data-action=save]').click();`);
+    await toastStarts("Saved OpenRouter.");
+    assert.equal((await provider("OpenRouter")).hasKey, true);
+    assert.equal(await text("#models-badge"), "8");
+    assert.deepEqual((await listedAliases(token)).filter((alias) => /kimi|glm/.test(alias)), ["kimi-k2"]);
+  });
+  await check("importing the same list again adds nothing and asks nothing", async () => {
+    const questions = asked.questions.length;
+    await click("#import-providers");
+    await toastStarts("Everything in this file is already in your list.");
+    assert.deepEqual([asked.questions.length, (await savedProfiles()).length], [questions, 5]);
+  });
+  await check("a file that is not a provider list is refused, and the message says what it is", async () => {
+    asked.file = path.join(dataDir, "export.json"); // the Claude Desktop configuration saved by an earlier check
+    await click("#import-providers");
+    await until("document.getElementById('toast').classList.contains('error')", "the refusal");
+    assert.equal(await text("#toast"), "This is a Claude Desktop configuration file. Import it in Claude Desktop, not here.");
+    assert.equal((await savedProfiles()).length, 5);
+  });
+  await check("a file far larger than any provider list is refused without being read", async () => {
+    const list = JSON.parse(fs.readFileSync(listFile, "utf8"));
+    asked.file = path.join(dataDir, "large.json");
+    fs.writeFileSync(asked.file, JSON.stringify({ ...list, providers: [{ ...list.providers[0], id: "", label: "Large", upstreamBaseUrl: "http://127.0.0.1:9/v1", models: [] }], padding: "x".repeat(2 * 1024 * 1024) }));
+    const questions = asked.questions.length;
+    await click("#import-providers");
+    await toastStarts("This file is too large");
+    assert.equal(await text("#toast"), "This file is too large to be a provider list.");
+    assert.deepEqual([asked.questions.length, (await savedProfiles()).length], [questions, 5]);
+  });
   await check("a newer release shows a notice with a link to its page", async () => {
     release.tag = "v99.1.0";
     await tab("settings"); await click("#check-update");
