@@ -74,6 +74,8 @@ export interface RequestLogEntry {
   attempts: number;
   fallbackFrom?: string;
   error?: string;
+  /** The request inspector kept this request's contents. They may have been dropped since for newer ones. */
+  hasDetail?: true;
 }
 
 export interface AppSettings {
@@ -85,6 +87,8 @@ export interface AppSettings {
   liveDiscovery: boolean;
   /** Ask GitHub for the latest release at start and once a day. */
   checkForUpdates: boolean;
+  /** Keep the contents of the latest requests in memory for the Requests page. */
+  inspectRequests: boolean;
   claudeCodeModels: ClaudeCodeModels;
 }
 
@@ -110,6 +114,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   disableToolSearch: true,
   liveDiscovery: false,
   checkForUpdates: true,
+  inspectRequests: false,
   claudeCodeModels: {}
 };
 

@@ -9,8 +9,8 @@ export const MAX_MODELS = 100;
 const MAX_LISTED_PROVIDERS = 200;
 const EFFORTS: readonly EffortLevel[] = ["low", "medium", "high", "xhigh", "max"];
 const BLOCKED_HEADERS = new Set(["host", "content-length", "content-type", "connection", "transfer-encoding", "accept-encoding"]);
-/** Extra headers are saved as plain text, so one named like this may hold a key and stays out of an exported list. */
-const CREDENTIAL_HEADER = /auth|key|token|secret|passw|cookie|credential/i;
+/** Extra headers are saved as plain text, so one named like this may hold a key: it stays out of an exported list, and its value out of the request inspector. */
+export const CREDENTIAL_HEADER = /auth|key|token|secret|passw|cookie|credential/i;
 const PROFILE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const NOT_A_LIST = "This file is not a Model Bridge provider list.";
 /** Line breaks, control characters, and the marks that change the direction of the text around them. Joiners stay allowed: emoji and Persian need them. */

@@ -432,6 +432,71 @@ async function run() {
     await tab("requests");
     await until("document.getElementById('log-body').textContent.includes('prompt is too long')", "the refused request to be listed");
   });
+  // ---------- request inspector ----------
+  const inspectSwitch = "[data-setting=inspectRequests]";
+  const savedSetting = (name) => JSON.parse(fs.readFileSync(path.join(dataDir, "settings.json"), "utf8"))[name];
+  const viewButtons = () => count("#log-body [data-action=inspect]");
+  const part = async (name) => { await click(`#inspect-tabs [data-part=${name}]`); return text("#inspect-text"); };
+  await check("the inspector is off at first, and no request has contents to view", async () => {
+    await tab("requests");
+    assert.equal(await page(`return document.querySelector(${JSON.stringify(inspectSwitch)}).checked;`), false);
+    assert.deepEqual([(await page("return window.modelBridge.getState();")).settings.inspectRequests, await viewButtons()], [false, 0]);
+    assert.deepEqual(await hiddenParts("inspect-note"), [true]);
+  });
+  await check("with the inspector on, a request's contents can be read in four parts, and the gateway key is hidden", async () => {
+    await click(inspectSwitch); await wait(300);
+    assert.equal(savedSetting("inspectRequests"), true);
+    assert.deepEqual(await hiddenParts("inspect-note"), [false]);
+    const rows = await count("#log-body tr");
+    assert.equal((await messages("devstral", token)).status, 200);
+    await until(`document.querySelectorAll('#log-body tr').length === ${rows + 1} && document.querySelector('#log-body tr [data-action=inspect]')`, "the new request with its View button");
+    assert.equal(await viewButtons(), 1, "only requests made while the inspector is on have contents");
+    await click("#log-body tr [data-action=inspect]");
+    assert.deepEqual(await hiddenParts("inspect-modal"), [false]);
+    assert.match(await text("#inspect-sub"), /^qwen3-coder · in place of devstral · 200 · /);
+    const client = await text("#inspect-text");
+    assert.match(client, /^POST \/v1\/messages\n/);
+    assert.match(client, /\nauthorization: \[hidden\]\n/);
+    assert.equal(client.includes(token), false, "the gateway key must not be shown");
+    assert.match(client, /"model": "devstral"/);
+    const sent = await part("sent");
+    assert.match(sent, /^── devstral \(mistralai\/devstral-small-2\) on LM Studio · HTTP 503 · 2 attempts ──\nPOST http:\/\/localhost:43995\/lm\/v1\/chat\/completions\n/);
+    assert.match(sent, /\n── qwen3-coder \(qwen3-coder:30b\) on Ollama · HTTP 200 ──\n/);
+    const answered = await part("received");
+    assert.match(answered, /Model is still loading\./);
+    assert.match(answered, /data: \[DONE\]/);
+    assert.match(await part("answer"), /"text": "The gateway translated this request and streamed the answer back\. "/);
+    await page("navigator.clipboard.writeText = async (copied) => { window.copiedText = copied; };");
+    await click("#inspect-copy");
+    await until("window.copiedText", "the shown part to be copied");
+    assert.equal(await page("return window.copiedText;"), await text("#inspect-text"));
+    await part("sent");
+    await shot("request-inspector");
+    await click("#inspect-modal [data-close]");
+  });
+  await check("a request whose contents are no longer kept says so", async () => {
+    assert.equal((await messages("qwen3-coder", token)).status, 200);
+    await until("document.querySelectorAll('#log-body [data-action=inspect]').length === 2", "a second request with contents");
+    // Clearing the list in the app drops every kept content, as newer requests eventually do.
+    await page("await window.modelBridge.clearLog();");
+    await click("#log-body tr [data-action=inspect]");
+    await until("document.getElementById('toast').textContent.startsWith('The contents of this request are no longer kept')", "the message that the contents are gone");
+    assert.deepEqual([await hiddenParts("inspect-modal"), await viewButtons()], [[true], 1]);
+  });
+  await check("switching the inspector off deletes every kept content, and later requests keep none", async () => {
+    assert.equal((await messages("qwen3-coder", token)).status, 200);
+    await until("document.querySelectorAll('#log-body [data-action=inspect]').length === 2", "a request with contents");
+    const id = (await page("return window.modelBridge.listLog();"))[0].id;
+    assert.notEqual(await page(`return window.modelBridge.getLogDetail(${JSON.stringify(id)});`), null);
+    await click(inspectSwitch); await wait(300);
+    assert.deepEqual([savedSetting("inspectRequests"), await viewButtons()], [false, 0]);
+    assert.equal(await page(`return window.modelBridge.getLogDetail(${JSON.stringify(id)});`), null);
+    assert.deepEqual(await hiddenParts("inspect-note"), [true]);
+    const rows = await count("#log-body tr");
+    assert.equal((await messages("qwen3-coder", token)).status, 200);
+    await until(`document.querySelectorAll('#log-body tr').length === ${rows + 1}`, "the request to be listed");
+    assert.equal(await viewButtons(), 0);
+  });
   // ---------- provider list file ----------
   const listFile = path.join(dataDir, "providers.json");
   const asked = { questions: [], answer: 1, file: listFile };

@@ -7,6 +7,7 @@ import { APP_VERSION, DEFAULT_MAX_RETRIES, DEFAULT_TIMEOUT_SEC, type ApiFormat, 
 import { StreamAdapter, UpstreamStreamError, anthroError, array, asObj, emitCompleteAsStream, estimateInputTokens, isObj, normalizeProviderResponse, str, toProviderRequest, wantsThinking, type Obj } from "./translate";
 import { requestCost } from "./usage";
 import { applyLimits } from "./limits";
+import { Trace, type RequestDetail, type TryTrace } from "./inspector";
 
 const MAX_BODY_BYTES = 64 * 1024 * 1024;
 const REQUEST_TIMEOUT_MS = 30 * 60 * 1000;
@@ -23,7 +24,9 @@ export interface GatewayOptions {
   gatewayToken: string;
   /** Read on every request, so profile edits apply without restarting the gateway. */
   profiles: () => ResolvedProfile[];
-  onLog?: (entry: RequestLogEntry) => void;
+  /** Read at the start of each request: while it returns true, the request's contents are passed to onLog with its entry. */
+  inspect?: () => boolean;
+  onLog?: (entry: RequestLogEntry, detail?: RequestDetail) => void;
 }
 export interface GatewayHandle { close(): Promise<void>; }
 export interface DiscoveryOptions { apiFormat: ApiFormat; upstreamBaseUrl: string; auth: ProviderProfile["auth"]; secret?: string; }
@@ -151,6 +154,7 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse,
     sendJson(response, 400, anthroError("invalid_request_error", "Request JSON must include a model string."));
     return;
   }
+  const trace = !isCount && options.inspect?.() ? new Trace(request.method ?? "POST", pathname, request.headers, body) : undefined;
   const all = listCandidates(options.profiles());
   const requested = (body.model as string).replace(/\[1m\]$/i, "");
   const routeAlias = requested.startsWith(CLAUDE_CODE_MODEL_PREFIX) ? requested.slice(CLAUDE_CODE_MODEL_PREFIX.length)
@@ -160,12 +164,14 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse,
   if (!primary) {
     const fromClaudeCode = request.headers["x-model-bridge-client"] === "claude-code";
     const message = `Model Bridge has no enabled model called "${requested}".${fromClaudeCode ? " On Model Bridge's Claude Code page, choose which of your models Claude Code uses for each job." : ""}`;
-    sendJson(response, 404, anthroError("not_found_error", message));
+    const payload = anthroError("not_found_error", message);
+    sendJson(response, 404, payload);
+    trace?.answerJson(404, payload);
     // Listed so a client asking for a model that is not set up, such as one for background work, shows in Requests.
     if (!isCount) options.onLog?.({
       id: randomUUID(), time: new Date().toISOString(), model: requested, provider: "", upstreamModel: "", stream: body.stream === true, status: 404, durationMs: 0,
       inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, attempts: 0, error: message, notRouted: true
-    });
+    }, trace?.detail());
     return;
   }
 
@@ -184,9 +190,12 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse,
   }
   let used = primary; let attempts = 0;
   let outcome: Outcome = { status: 502, errorBody: "", retryAfter: null, attempts: 0 };
+  let tried: TryTrace | undefined;
   for (const candidate of chain) {
     used = candidate;
-    outcome = await tryCandidate(candidate, body, streaming, request.headers, clientAbort.signal);
+    tried = trace?.startTry({ model: candidate.route.desktopModelId, upstreamModel: candidate.route.upstreamModelId, provider: candidate.resolved.profile.label, secret: candidate.resolved.secret });
+    outcome = await tryCandidate(candidate, body, streaming, request.headers, clientAbort.signal, tried);
+    tried?.finish(outcome.status, outcome.attempts);
     attempts += outcome.attempts;
     if (outcome.response || clientAbort.signal.aborted) break;
   }
@@ -198,31 +207,32 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse,
       upstreamModel: used.route.upstreamModelId, format: used.resolved.profile.apiFormat, stream: streaming, status, durationMs: Date.now() - started,
       ...tokens, ...(cost !== undefined ? { cost } : {}), attempts,
       ...(used !== primary ? { fallbackFrom: primary.route.desktopModelId } : {}), ...(error ? { error } : {})
-    });
+    }, trace?.detail());
   };
   if (clientAbort.signal.aborted) { log(499, undefined, "The client closed the request."); return; }
   if (!outcome.response) {
     const failure = failurePayload(outcome, used);
     if (outcome.retryAfter && /^\d+$/.test(outcome.retryAfter)) response.setHeader("retry-after", outcome.retryAfter);
     sendJson(response, failure.status, failure.payload);
+    trace?.answerJson(failure.status, failure.payload);
     log(failure.status, undefined, failure.message);
     return;
   }
-  try { log(outcome.status, await deliver(used, outcome.response, body, streaming, response)); }
+  try { log(outcome.status, await deliver(used, outcome.response, body, streaming, response, trace, tried)); }
   catch (error) {
     if (clientAbort.signal.aborted) { log(499, undefined, "The client closed the request."); return; }
     const message = error instanceof UpstreamStreamError ? error.message : "The provider stream ended unexpectedly.";
-    if (!response.headersSent) sendJson(response, 502, anthroError("api_error", `${used.resolved.profile.label}: ${message}`));
+    if (!response.headersSent) { const payload = anthroError("api_error", `${used.resolved.profile.label}: ${message}`); sendJson(response, 502, payload); trace?.answerJson(502, payload); }
     else if (!response.destroyed && !response.writableEnded) response.destroy();
     log(502, undefined, message);
   }
 }
 
-async function tryCandidate(candidate: Candidate, request: Obj, streaming: boolean, incoming: IncomingHttpHeaders, client: AbortSignal): Promise<Outcome> {
+async function tryCandidate(candidate: Candidate, request: Obj, streaming: boolean, incoming: IncomingHttpHeaders, client: AbortSignal, tried?: TryTrace): Promise<Outcome> {
   const { profile } = candidate.resolved;
   // Each model in the chain has its own output limit and context window.
   const limited = applyLimits(request, candidate.route);
-  if ("tooLong" in limited) return { status: 400, errorBody: "", retryAfter: null, attempts: 0, refusal: limited.tooLong };
+  if ("tooLong" in limited) { tried?.refuse(limited.tooLong); return { status: 400, errorBody: "", retryAfter: null, attempts: 0, refusal: limited.tooLong }; }
   const { body } = limited;
   const retries = clamp(profile.maxRetries ?? DEFAULT_MAX_RETRIES, 0, 5);
   const headerTimeoutMs = clamp(profile.timeoutSec ?? DEFAULT_TIMEOUT_SEC, 5, 1800) * 1000;
@@ -233,10 +243,11 @@ async function tryCandidate(candidate: Candidate, request: Obj, streaming: boole
     const timer = setTimeout(() => headerTimer.abort(), headerTimeoutMs);
     try {
       const signal = AbortSignal.any([client, headerTimer.signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]);
-      const upstream = await callUpstream(candidate, body, streaming, incoming, signal, includeUsage);
+      const upstream = await callUpstream(candidate, body, streaming, incoming, signal, includeUsage, tried);
       clearTimeout(timer);
-      if (upstream.ok) return { response: upstream, status: upstream.status, errorBody: "", retryAfter: null, attempts: attempt + 1 };
+      if (upstream.ok) { tried?.received(upstream.status, upstream.headers); return { response: upstream, status: upstream.status, errorBody: "", retryAfter: null, attempts: attempt + 1 }; }
       const errorBody = await upstream.text().catch(() => "");
+      tried?.received(upstream.status, upstream.headers, errorBody);
       last = { status: upstream.status, errorBody, retryAfter: upstream.headers.get("retry-after"), attempts: attempt + 1 };
       // Some OpenAI-compatible servers reject stream_options; ask again without it instead of failing the turn.
       if (upstream.status === 400 && includeUsage && /stream_options|include_usage/i.test(errorBody)) { includeUsage = false; attempt--; continue; }
@@ -244,8 +255,9 @@ async function tryCandidate(candidate: Candidate, request: Obj, streaming: boole
     } catch (error) {
       clearTimeout(timer);
       if (client.aborted) break;
-      if (error instanceof Error && /Provider API URL|Remote providers/.test(error.message)) return { status: 400, errorBody: JSON.stringify({ error: { message: error.message } }), retryAfter: null, attempts: attempt + 1 };
+      if (error instanceof Error && /Provider API URL|Remote providers/.test(error.message)) { tried?.refuse(error.message); return { status: 400, errorBody: JSON.stringify({ error: { message: error.message } }), retryAfter: null, attempts: attempt + 1 }; }
       const timedOut = headerTimer.signal.aborted || (error instanceof Error && error.name === "TimeoutError");
+      tried?.received(0, undefined, timedOut ? "The provider did not answer in time." : "The provider could not be reached.");
       last = { status: timedOut ? 504 : 502, errorBody: "", retryAfter: null, attempts: attempt + 1 };
     }
     if (attempt < retries) await sleep(retryDelay(attempt, last.retryAfter), client);
@@ -253,7 +265,7 @@ async function tryCandidate(candidate: Candidate, request: Obj, streaming: boole
   return last;
 }
 
-function callUpstream(candidate: Candidate, body: Obj, streaming: boolean, incoming: IncomingHttpHeaders | undefined, signal: AbortSignal, includeUsage: boolean): Promise<Response> {
+function callUpstream(candidate: Candidate, body: Obj, streaming: boolean, incoming: IncomingHttpHeaders | undefined, signal: AbortSignal, includeUsage: boolean, tried?: TryTrace): Promise<Response> {
   const { profile, secret } = candidate.resolved;
   const headers = makeUpstreamHeaders(profile, secret);
   let payload: Obj;
@@ -261,7 +273,9 @@ function callUpstream(candidate: Candidate, body: Obj, streaming: boolean, incom
     payload = { ...body, model: candidate.route.upstreamModelId };
     copyAnthropicHeaders(incoming, headers);
   } else payload = toProviderRequest(profile.apiFormat, body, candidate.route, streaming, includeUsage);
-  return fetch(buildEndpoint(profile, candidate.route, streaming), { method: "POST", headers, body: JSON.stringify(payload), redirect: "error", signal });
+  const endpoint = buildEndpoint(profile, candidate.route, streaming);
+  tried?.sent(endpoint, headers, payload);
+  return fetch(endpoint, { method: "POST", headers, body: JSON.stringify(payload), redirect: "error", signal });
 }
 
 async function countUpstream(candidate: Candidate, body: Obj, incoming: IncomingHttpHeaders, client: AbortSignal): Promise<number | undefined> {
@@ -277,33 +291,38 @@ async function countUpstream(candidate: Candidate, body: Obj, incoming: Incoming
   } catch { return undefined; }
 }
 
-async function deliver(candidate: Candidate, upstream: Response, body: Obj, streaming: boolean, response: ServerResponse): Promise<Meter> {
+async function deliver(candidate: Candidate, upstream: Response, body: Obj, streaming: boolean, response: ServerResponse, trace?: Trace, tried?: TryTrace): Promise<Meter> {
   const format = candidate.resolved.profile.apiFormat; const route = candidate.route;
   if (format === "anthropic") {
     const meter: Meter = { inputTokens: 0, outputTokens: 0 };
     response.statusCode = upstream.status; copyResponseHeaders(upstream.headers, response);
     if (!upstream.body) { response.end(); return meter; }
     const source = Readable.from(upstream.body as unknown as AsyncIterable<Uint8Array>);
-    source.on("data", (chunk: Uint8Array) => scanUsage(Buffer.from(chunk).toString("latin1"), meter));
+    source.on("data", (chunk: Uint8Array) => { scanUsage(Buffer.from(chunk).toString("latin1"), meter); tried?.push(chunk); });
     await pipeline(source, response);
+    trace?.answerAsReceived(upstream.status, upstream.headers.get("content-type") ?? "", tried?.text() ?? "");
     return meter;
   }
   const estimatedInput = estimateInputTokens(body);
+  // Read as text first, so the inspector can keep the answer as it came.
+  const complete = async () => { const text = await upstream.text(); tried?.push(text); return normalizeProviderResponse(format, JSON.parse(text), route, estimatedInput); };
   if (!streaming) {
-    const { message, usage } = normalizeProviderResponse(format, await upstream.json(), route, estimatedInput);
+    const { message, usage } = await complete();
     sendJson(response, 200, message);
+    trace?.answerJson(200, message);
     return usage;
   }
   response.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache, no-transform", connection: "keep-alive" });
-  const emit = (event: string, data: unknown) => { if (!response.destroyed) response.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); };
+  trace?.answerStream(200);
+  const emit = (event: string, data: unknown) => { if (!response.destroyed) response.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); trace?.answerEvent(data); };
   if (!upstream.body || !upstream.headers.get("content-type")?.includes("text/event-stream")) {
-    const { message, usage } = normalizeProviderResponse(format, await upstream.json(), route, estimatedInput);
+    const { message, usage } = await complete();
     emitCompleteAsStream(message, emit); response.end();
     return usage;
   }
   const adapter = new StreamAdapter(format, route, emit, { thinking: wantsThinking(body), estimatedInput });
   adapter.start();
-  try { await pumpSse(upstream.body, (event, data) => adapter.feed(event, data), response); }
+  try { await pumpSse(upstream.body, (event, data) => adapter.feed(event, data), response, tried); }
   catch (error) {
     emit("error", anthroError("api_error", error instanceof UpstreamStreamError ? error.message : "The provider stream ended unexpectedly."));
     response.end();
@@ -313,7 +332,7 @@ async function deliver(candidate: Candidate, upstream: Response, body: Obj, stre
   return usage;
 }
 
-async function pumpSse(body: ReadableStream<Uint8Array>, onEvent: (event: string, data: string) => void, response: ServerResponse): Promise<void> {
+async function pumpSse(body: ReadableStream<Uint8Array>, onEvent: (event: string, data: string) => void, response: ServerResponse, tried?: TryTrace): Promise<void> {
   const reader = body.getReader(); const decoder = new TextDecoder(); let buffer = "";
   const flush = (frame: string) => {
     const lines = frame.split("\n");
@@ -324,6 +343,7 @@ async function pumpSse(body: ReadableStream<Uint8Array>, onEvent: (event: string
   try {
     while (true) {
       const { done, value } = await reader.read(); if (done) break;
+      tried?.push(value);
       buffer = (buffer + decoder.decode(value, { stream: true })).replace(/\r\n/g, "\n");
       let boundary: number;
       while ((boundary = buffer.indexOf("\n\n")) >= 0) { const frame = buffer.slice(0, boundary); buffer = buffer.slice(boundary + 2); flush(frame); }

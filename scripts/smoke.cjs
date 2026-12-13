@@ -1,4 +1,4 @@
-// Smoke check: runs the built gateway against fake providers on loopback,
+// Smoke check: runs the built gateway against fake providers on loopback, with the request inspector off and on,
 // the Claude Code settings writer and the usage history against a temporary folder,
 // the provider list file, and the update check against a fake release server.
 // Usage: npm run smoke
@@ -31,6 +31,7 @@ const upstream = http.createServer((req, res) => {
       if (body.model === "overflow") return json(400, { error: { message: "This model's maximum context length is 8192 tokens." } });
       if (body.model === "flaky" && hits <= 2) return json(503, { error: { message: "busy" } });
       if (body.model === "no-usage-opt" && body.stream_options) return json(400, { error: { message: "Unrecognized request argument supplied: stream_options" } });
+      if (body.model === "leaky") return json(401, { error: { message: `Invalid key: ${req.headers.authorization}` } });
       if (!body.stream) return json(200, { id: "c1", choices: [{ message: { content: "merhaba" }, finish_reason: "stop" }], usage: { prompt_tokens: 111, completion_tokens: 3, prompt_tokens_details: { cached_tokens: 100 } } });
       return sse([
         data({ choices: [{ delta: { reasoning_content: "thinking it over" } }] }),
@@ -104,7 +105,9 @@ const lastSeen = () => seen[seen.length - 1];
 (async () => {
   await new Promise((resolve) => upstream.listen(UP, "127.0.0.1", resolve));
   const logs = [];
-  const gateway = await startGateway({ port: GW, gatewayToken: TOKEN, profiles: () => profiles, onLog: (entry) => logs.push(entry) });
+  const details = new Map();
+  let inspecting = false;
+  const gateway = await startGateway({ port: GW, gatewayToken: TOKEN, profiles: () => profiles, inspect: () => inspecting, onLog: (entry, detail) => { logs.push(entry); if (detail) details.set(entry.id, detail); } });
 
   await check("rejects a wrong gateway key and accepts x-api-key", async () => {
     assert.equal((await call("/v1/models", null, { authorization: "Bearer nope" })).status, 401);
@@ -363,6 +366,142 @@ const lastSeen = () => seen[seen.length - 1];
     await call("/v1/messages", request("an-err", false));
     const entry = logs[logs.length - 1];
     assert.deepEqual([entry.model, entry.status, "cost" in entry], ["an-err", 429, false]);
+  });
+
+  // ---------- request inspector ----------
+  const detailOf = () => details.get(logs[logs.length - 1].id);
+  // A section is a first line, headers, a blank line and the body; with one model tried, the body is the rest.
+  const bodyOf = (section) => JSON.parse(section.slice(section.indexOf("\n\n") + 2));
+  await check("inspector: nothing is kept while it is off", async () => {
+    await call("/v1/messages", request("oa-plain", false));
+    assert.equal(detailOf(), undefined);
+  });
+  inspecting = true;
+  await check("inspector: the client's request and the request sent to an OpenAI-format provider are kept, with keys hidden", async () => {
+    await call("/v1/messages", request("oa-plain", true));
+    const { client, sent } = detailOf();
+    assert.match(client, /^POST \/v1\/messages\n/);
+    assert.match(client, /\nanthropic-beta: context-1m-2025-08-07\n/);
+    assert.match(client, /\nauthorization: \[hidden\]\n/);
+    assert.equal(client.includes(TOKEN), false, "the gateway key is not kept");
+    assert.equal(bodyOf(client).model, "oa-plain");
+    assert.match(sent, /^── oa-plain \(plain\) on Chat · HTTP 200 ──\nPOST http:\/\/127\.0\.0\.1:43992\/oa\/v1\/chat\/completions\n/);
+    assert.match(sent, /\nauthorization: \[hidden\]\n/);
+    assert.match(sent, /\nx-team: blue\n/);
+    assert.equal(sent.includes("sk-up"), false, "the provider key is not kept");
+    const body = bodyOf(sent);
+    assert.equal(body.model, "plain");
+    assert.deepEqual(body.messages.map((message) => message.role), ["system", "user", "assistant", "tool", "user"]);
+  });
+  await check("inspector: a stream from the provider is kept as it came, and put together into one message for the client", async () => {
+    await call("/v1/messages", request("oa-plain", true));
+    const { received, answer } = detailOf();
+    assert.match(received, /^── oa-plain \(plain\) on Chat · HTTP 200 ──\nHTTP 200\n/);
+    assert.match(received, /\ncontent-type: text\/event-stream\n/);
+    assert.ok(received.includes('data: {"choices":[{"delta":{"reasoning_content":"thinking it over"}}]}'), received);
+    assert.ok(received.trimEnd().endsWith("data: [DONE]"), received);
+    assert.match(answer, /^HTTP 200\ncontent-type: text\/event-stream\n\n/);
+    const message = bodyOf(answer);
+    assert.deepEqual(message.content.map((block) => block.type), ["thinking", "text", "tool_use"]);
+    assert.equal(message.content[0].thinking, "thinking it over");
+    assert.equal(message.content[1].text, "Reading the file.");
+    assert.deepEqual(message.content[2].input, { file_path: "a.txt" });
+    assert.deepEqual([message.stop_reason, message.usage.output_tokens], ["tool_use", 56]);
+  });
+  await check("inspector: a complete answer from the provider is kept, and the client's answer is the translated message", async () => {
+    await call("/v1/messages", request("oa-plain", false));
+    const { received, answer } = detailOf();
+    assert.match(received, /\nHTTP 200\n[^]*\n\n\{\n {2}"id": "c1",/);
+    assert.match(answer, /^HTTP 200\ncontent-type: application\/json\n\n/);
+    assert.equal(bodyOf(answer).content[0].text, "merhaba");
+  });
+  await check("inspector: an Anthropic-format answer is kept as it came, and put together for the client", async () => {
+    await call("/v1/messages", request("an-sonnet", true));
+    const { sent, received, answer } = detailOf();
+    assert.match(sent, /\nx-api-key: \[hidden\]\n/);
+    assert.match(sent, /\nanthropic-beta: context-1m-2025-08-07\n/);
+    assert.equal(sent.includes("a-key"), false);
+    assert.equal(bodyOf(sent).model, "claude-x");
+    assert.match(received, /\nevent: message_start\ndata: /);
+    const message = bodyOf(answer);
+    assert.deepEqual([message.id, message.model, message.stop_reason, message.usage.output_tokens, message.usage.cache_read_input_tokens], ["msg_1", "claude-x", "end_turn", 17, 4000]);
+  });
+  await check("inspector: every model tried is listed in order, with the answer of the one that failed", async () => {
+    await call("/v1/messages", request("oa-down", true));
+    const { sent, received, answer } = detailOf();
+    assert.match(sent, /^── oa-down \(down\) on Chat · HTTP 500 · 3 attempts ──\n/);
+    assert.match(sent, /\n── gm-pro \(gemini-3-pro\) on Gemini · HTTP 200 ──\nPOST http:\/\/127\.0\.0\.1:43992\/gm\/v1beta\/models\/gemini-3-pro:streamGenerateContent\?alt=sse\n/);
+    assert.match(sent, /\nx-goog-api-key: \[hidden\]\n/);
+    assert.equal(sent.includes("g-key"), false);
+    assert.match(received, /^── oa-down \(down\) on Chat · HTTP 500 · 3 attempts ──\nHTTP 500\n[^]*"message": "boom"/);
+    assert.match(received, /\n── gm-pro \(gemini-3-pro\) on Gemini · HTTP 200 ──\nHTTP 200\n[^]*thoughtSignature/);
+    assert.equal(bodyOf(answer).model, "gm-pro");
+  });
+  await check("inspector: a failed request keeps the provider's answer and the error the client was sent", async () => {
+    await call("/v1/messages", request("an-err", false));
+    const { received, answer } = detailOf();
+    assert.match(received, /\nHTTP 429\n[^]*\nretry-after: 7\n/);
+    assert.match(answer, /^HTTP 429\ncontent-type: application\/json\n\n/);
+    assert.deepEqual(bodyOf(answer), { type: "error", error: { type: "rate_limit_error", message: "slow down" } });
+  });
+  await check("inspector: a request no model answers keeps the client's request and the error only", async () => {
+    await call("/v1/messages", request("claude-haiku-5-5", false));
+    const { client, sent, received, answer } = detailOf();
+    assert.equal(bodyOf(client).model, "claude-haiku-5-5");
+    assert.deepEqual([sent, received], ["", ""]);
+    assert.match(answer, /^HTTP 404\ncontent-type: application\/json\n\n/);
+    assert.equal(bodyOf(answer).error.message, 'Model Bridge has no enabled model called "claude-haiku-5-5".');
+  });
+  const tiny = { secret: "sk-tiny-secret", profile: { id: "p8", providerId: "custom", label: "Tiny", apiFormat: "openai", auth: "bearer", enabled: true, maxRetries: 0, upstreamBaseUrl: `http://127.0.0.1:${UP}/oa/v1`, headers: { "X-Custom-Token": "tok-123", "X-Team": "red" },
+      models: [route("tiny", "plain", { contextWindow: 1100 }), route("leaky", "leaky")] } };
+  profiles.push(tiny);
+  await check("inspector: a model the gateway did not send the request to says why", async () => {
+    assert.equal((await call("/v1/messages", request("tiny", false))).status, 400);
+    const { sent, received } = detailOf();
+    assert.match(sent, /^── tiny \(plain\) on Tiny · not sent ──\nprompt is too long: /);
+    assert.equal(received, "");
+  });
+  await check("inspector: the provider key is replaced wherever it appears, and headers that look like credentials are hidden", async () => {
+    await call("/v1/messages", request("leaky", false));
+    const { sent, received } = detailOf();
+    assert.match(sent, /\nx-custom-token: \[hidden\]\n/);
+    assert.match(sent, /\nx-team: red\n/);
+    assert.equal(sent.includes("tok-123"), false);
+    assert.equal(received.includes("sk-tiny-secret"), false, received);
+    assert.match(received, /Invalid key: Bearer \[redacted\]/);
+  });
+  profiles.splice(profiles.indexOf(tiny), 1);
+  await check("inspector: base64 data is left out of every section", async () => {
+    const withImage = request("oa-plain", false);
+    withImage.messages[2].content[0].content[1].source.data = "A".repeat(400000);
+    await call("/v1/messages", withImage);
+    const { client, sent } = detailOf();
+    for (const section of [client, sent]) {
+      assert.equal(section.includes("A".repeat(2000)), false);
+      assert.ok(section.includes("[400,000 base64 characters left out]"), section.slice(0, 3000));
+      assert.ok(section.length < 20000, String(section.length));
+    }
+  });
+  inspecting = false;
+  await check("inspector: a very long section keeps its start and its end", () => {
+    const { shorten } = require(path.join(__dirname, "..", "dist", "inspector.js"));
+    const text = shorten(`start ${"-".repeat(3_000_000)} end`, 1000);
+    assert.ok(text.length < 1200, String(text.length));
+    assert.ok(text.startsWith("start ") && text.endsWith(" end"));
+    assert.match(text, /\[… 2,999,\d{3} characters left out …\]/);
+  });
+  await check("inspector: the newest contents are kept within the count and size limits, the oldest dropped first", () => {
+    const { InspectorStore } = require(path.join(__dirname, "..", "dist", "inspector.js"));
+    const detail = (size) => ({ client: "x".repeat(size), sent: "", received: "", answer: "" });
+    const store = new InspectorStore({ maxEntries: 3, maxChars: 100 });
+    for (const id of ["a", "b", "c", "d"]) store.add(id, detail(10));
+    assert.deepEqual(["a", "b", "c", "d"].map((id) => store.has(id)), [false, true, true, true]);
+    store.add("e", detail(85));
+    assert.deepEqual(["b", "c", "d", "e"].map((id) => store.has(id)), [false, false, true, true]);
+    assert.equal(store.get("e").client.length, 85);
+    assert.equal(store.get("unknown"), undefined);
+    store.clear();
+    assert.equal(store.has("e"), false);
   });
 
   // ---------- Claude Code settings file ----------

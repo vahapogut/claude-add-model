@@ -11,6 +11,7 @@ import { claudeCodeStatus, connectClaudeCode, disconnectClaudeCode, parseClaudeC
 import { UsageHistory } from "../usage";
 import { RELEASES_PAGE, UpdateChecker } from "../update";
 import { buildProviderList, readProviderList } from "../provider-list";
+import { InspectorStore, type RequestDetail } from "../inspector";
 
 const GATEWAY_PORT = 4317;
 const MAX_LOG_ENTRIES = 300;
@@ -28,6 +29,8 @@ let gateway: GatewayHandle | null = null;
 let activeProfiles: ResolvedProfile[] = [];
 let settings: AppSettings = { ...DEFAULT_SETTINGS };
 let logs: RequestLogEntry[] = [];
+/** The contents of the latest requests while the inspector is on. Never written to disk. */
+const inspector = new InspectorStore();
 /** Totals per day and model. Unlike the request list above, these are kept between runs. */
 const usage = new UsageHistory(join(app.getPath("userData"), "usage.json"));
 /** Looks for a newer release at start and once a day while the setting is on. A test run points it at its own server. */
@@ -136,7 +139,10 @@ function pushStatus(): void {
   mainWindow?.webContents.send("gateway:status", { isRunning: gateway !== null, error: gatewayError });
 }
 
-function pushLog(entry: RequestLogEntry): void {
+function pushLog(logged: RequestLogEntry, detail?: RequestDetail): void {
+  let entry = logged;
+  // The inspector may have been switched off while the request was running.
+  if (detail && settings.inspectRequests) { inspector.add(entry.id, detail); entry = { ...entry, hasDetail: true }; }
   logs.unshift(entry);
   if (logs.length > MAX_LOG_ENTRIES) logs.length = MAX_LOG_ENTRIES;
   usage.record(entry);
@@ -193,7 +199,7 @@ async function startGatewayNow(): Promise<void> {
   if (gateway) return;
   try {
     activeProfiles = await resolveEnabledProfiles();
-    gateway = await startGateway({ port: GATEWAY_PORT, gatewayToken: await getLocalGatewayState(), profiles: () => activeProfiles, onLog: pushLog });
+    gateway = await startGateway({ port: GATEWAY_PORT, gatewayToken: await getLocalGatewayState(), profiles: () => activeProfiles, inspect: () => settings.inspectRequests, onLog: pushLog });
     gatewayError = "";
   } catch (error) {
     gatewayError = isErrno(error, "EADDRINUSE") ? `Port ${GATEWAY_PORT} is already in use by another program.` : messageOf(error);
@@ -417,7 +423,8 @@ function registerIpc(): void {
   });
 
   ipcMain.handle("log:list", (event) => { assertTrusted(event); return logs; });
-  ipcMain.handle("log:clear", (event) => { assertTrusted(event); logs = []; return true; });
+  ipcMain.handle("log:clear", (event) => { assertTrusted(event); logs = []; inspector.clear(); return true; });
+  ipcMain.handle("log:detail", (event, id: unknown) => { assertTrusted(event); return typeof id === "string" ? inspector.get(id) ?? null : null; });
   ipcMain.handle("usage:list", (event) => { assertTrusted(event); return usage.rows(); });
   ipcMain.handle("usage:clear", (event) => { assertTrusted(event); usage.clear(); return true; });
 
@@ -427,6 +434,8 @@ function registerIpc(): void {
     settings = await writeSettings(settings, patch);
     await applyLoginItem();
     if (!checkedBefore && settings.checkForUpdates) void updates.check();
+    // Switching the inspector off deletes every request's contents kept so far.
+    if (!settings.inspectRequests) { inspector.clear(); logs = logs.map(({ hasDetail: _, ...entry }) => entry); }
     return settings;
   });
 

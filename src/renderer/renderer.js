@@ -6,6 +6,12 @@ const MAX_MODELS = 100;
 const FORMAT_NAMES = { openai: "OpenAI compatible", responses: "OpenAI Responses", anthropic: "Anthropic", google: "Gemini" };
 const TITLES = { dashboard: "Dashboard", models: "Models", providers: "Providers", requests: "Requests", usage: "Usage", desktop: "Claude Desktop", code: "Claude Code", settings: "Settings" };
 
+const INSPECT_HINTS = {
+  client: "The request as the client sent it.",
+  sent: "What Model Bridge sent to each model it tried, after translation and the model's limits.",
+  received: "What each provider answered, as it came.",
+  answer: "What Model Bridge answered the client. A stream is shown as the one message it adds up to."
+};
 const USAGE_DAYS = { today: 1, week: 7, month: 30 }; // "all" has no limit
 const USAGE_COUNTS = ["requests", "errors", "inputTokens", "cacheReadTokens", "cacheWriteTokens", "outputTokens"];
 const emptyUsage = () => Object.fromEntries(USAGE_COUNTS.map((field) => [field, 0]));
@@ -19,6 +25,7 @@ let query = "";
 let usageRange = "month";
 let editingProviderId = null;
 let editingModel = null; // { profileId, alias } while an existing model is open
+let inspected = null; // { detail, part } while a request's contents are open
 let toastTimer;
 
 // ---------- small helpers ----------
@@ -170,7 +177,26 @@ function requestRow(entry, full) {
     h("td", { class: "num", text: formatDuration(entry.durationMs) }),
     h("td", { class: "num", text: formatNumber(entry.inputTokens) }),
     h("td", { class: "num", text: formatNumber(entry.outputTokens) }),
-    full ? h("td", { class: "notes", text: notes.join(". ") }) : null);
+    full ? h("td", { class: "notes", text: notes.join(". ") }) : null,
+    full ? h("td", { class: "actions" }, entry.hasDetail ? button("View", guard(() => openInspector(entry)), { small: true, action: "inspect" }) : null) : null);
+}
+
+async function openInspector(entry) {
+  const detail = await api.getLogDetail(entry.id);
+  if (!detail) {
+    delete entry.hasDetail; renderRequests();
+    notify("The contents of this request are no longer kept. Only the latest requests keep theirs.");
+    return;
+  }
+  inspected = { detail, part: "client" };
+  $("inspect-sub").textContent = [entry.model, entry.fallbackFrom ? `in place of ${entry.fallbackFrom}` : "", entry.status === 499 ? "Stopped" : String(entry.status), new Date(entry.time).toLocaleTimeString([], { hour12: false })].filter(Boolean).join(" · ");
+  renderInspector(); showModal("inspect-modal");
+}
+function renderInspector() {
+  const { detail, part } = inspected;
+  for (const item of $("inspect-tabs").querySelectorAll("[data-part]")) { item.classList.toggle("btn-primary", item.dataset.part === part); item.disabled = !detail[item.dataset.part]; }
+  $("inspect-hint").textContent = INSPECT_HINTS[part];
+  $("inspect-text").textContent = detail[part]; $("inspect-text").scrollTop = 0;
 }
 
 function renderDashboard() {
@@ -274,6 +300,7 @@ function renderRequests() {
   $("log-empty").classList.toggle("hidden", visible.length > 0);
   $("request-count").textContent = query ? `${visible.length} of ${plural(state.logs.length, "request")}` : plural(state.logs.length, "request");
   $("requests-badge").textContent = String(state.logs.length);
+  $("inspect-note").classList.toggle("hidden", state.settings.inspectRequests !== true);
 }
 
 /** Adds up saved usage rows that share a key, such as a model or a day. */
@@ -631,8 +658,12 @@ $("m-pick-add").addEventListener("click", guard(addPicked));
 
 for (const input of document.querySelectorAll("[data-setting]")) input.addEventListener("change", async () => {
   try { state.settings = await api.updateSettings({ [input.dataset.setting]: input.checked }); }
-  catch (error) { input.checked = !input.checked; notify(error.message || "The setting could not be saved.", true); }
+  catch (error) { input.checked = !input.checked; notify(error.message || "The setting could not be saved.", true); return; }
+  // Switching the inspector off deletes the kept contents, so the list is read again without its View buttons.
+  if (input.dataset.setting === "inspectRequests") guard(async () => { if (!state.settings.inspectRequests) state.logs = await api.listLog(); renderDashboard(); renderRequests(); })();
 });
+for (const item of $("inspect-tabs").querySelectorAll("[data-part]")) item.addEventListener("click", () => { inspected.part = item.dataset.part; renderInspector(); });
+$("inspect-copy").addEventListener("click", guard(async () => { await navigator.clipboard.writeText($("inspect-text").textContent); notify("Copied."); }));
 
 $("minimize-window").addEventListener("click", () => api.minimize());
 $("maximize-window").addEventListener("click", () => api.toggleMaximize());
