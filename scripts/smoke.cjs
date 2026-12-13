@@ -1,6 +1,6 @@
 // Smoke check: runs the built gateway against fake providers on loopback, with the request inspector off and on,
 // the Claude Code settings writer and the usage history against a temporary folder,
-// the provider list file, and the update check against a fake release server.
+// the setup check, the provider list file, and the update check against a fake release server.
 // Usage: npm run smoke
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -145,6 +145,15 @@ const lastSeen = () => seen[seen.length - 1];
     const listed = logs.length;
     assert.equal((await call("/v1/messages/count_tokens", request("claude-haiku-5-5", false))).status, 404);
     assert.equal(logs.length, listed);
+  });
+  await check("a request that carries Model Bridge's Claude Code header is listed as coming from Claude Code", async () => {
+    await call("/v1/messages", request("oa-plain", false), { authorization: `Bearer ${TOKEN}`, "x-model-bridge-client": "claude-code" });
+    const served = logs[logs.length - 1];
+    await call("/v1/messages", request("claude-opus-5-5", false), { authorization: `Bearer ${TOKEN}`, "x-model-bridge-client": "claude-code" });
+    const unrouted = logs[logs.length - 1];
+    await call("/v1/messages", request("oa-plain", false));
+    const other = logs[logs.length - 1];
+    assert.deepEqual([served.status, served.client, unrouted.notRouted, unrouted.client, other.status, "client" in other], [200, "claude-code", true, "claude-code", 200, false]);
   });
   await check("chat completions: complete response with cached-token usage", async () => {
     const { status, json } = await call("/v1/messages", request("oa-plain", false));
@@ -627,6 +636,200 @@ const lastSeen = () => seen[seen.length - 1];
     assert.deepEqual(parseClaudeCodeModels(undefined, ALIASES), {});
     // Saved choices are read back without the list, so one whose model was renamed still shows up, as missing.
     assert.deepEqual(parseClaudeCodeModels({ main: "old-name", other: "x" }), { main: "old-name" });
+  });
+  const readConnection = (target, token) => claudeCode().readClaudeCodeConnection({ settingsPath: target.settingsPath, baseUrl: target.baseUrl }, token);
+  await check("claude code: what the settings file holds is read for the setup check, without the token itself", async () => {
+    assert.deepEqual(await readConnection(folder("conn-missing"), "gw-token"), { state: "missing" });
+    // The parser's own message can quote part of the file, which may hold other keys, so it is not passed on.
+    assert.deepEqual(await readConnection(folder("conn-broken", '{ "env": { "MY_KEY": "sk-mine" } oops'), "gw-token"), { state: "unreadable", error: "It is not valid JSON." });
+    assert.equal((await readConnection(folder("conn-env", JSON.stringify({ env: "x" })), "gw-token")).state, "unreadable");
+    assert.deepEqual(await readConnection(folder("conn-plain", JSON.stringify({ theme: "dark" })), "gw-token"), { state: "read", jobs: {}, allSubagents: false });
+    const target = folder("conn-read", mine);
+    await connectWith(target, { main: "glm", subagents: "kimi", allSubagents: true, opus: "deepseek" }, ALIASES);
+    const current = await readConnection(target, "gw-token");
+    assert.deepEqual(current, { state: "read", baseUrl: BASE, tokenMatches: true, jobs: { main: "glm", subagents: "kimi", opus: "deepseek" }, allSubagents: true });
+    assert.doesNotMatch(JSON.stringify(current), /gw-token/);
+    assert.equal((await readConnection(target, "a-newer-token")).tokenMatches, false);
+    assert.equal("tokenMatches" in await readConnection(target), false);
+  });
+  // ---------- setup check ----------
+  const setupCheck = () => require(path.join(__dirname, "..", "dist", "setup-check.js"));
+  const model = (alias, extra = {}) => ({ desktopModelId: alias, upstreamModelId: alias, behavesAs: "claude-sonnet-5", enabled: true, ...extra });
+  const pad = (value) => String(value).padStart(2, "0");
+  const stamp = (iso) => { const date = new Date(iso); return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`; };
+  const minutesAgo = (minutes) => new Date(Date.now() - minutes * 60_000).toISOString();
+  const logged = (model, provider, extra = {}) => ({ id: `${model}-${Math.random()}`, time: minutesAgo(1), model, provider, upstreamModel: model, stream: true, status: 200, durationMs: 400, inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0, attempts: 1, ...extra });
+  const setupInput = (changes = {}) => ({
+    port: 4317,
+    gateway: { running: true, error: "", health: { ok: true, models: 3 } },
+    keyStorage: { available: true, message: "" },
+    providers: [
+      { id: "a", label: "Ollama", enabled: true, key: "not-needed", models: [model("qwen"), model("phi", { fallbacks: ["qwen"] })] },
+      { id: "b", label: "OpenRouter", enabled: true, key: "saved", models: [model("kimi")] },
+      { id: "c", label: "Off", enabled: false, key: "missing", models: [model("off-model")] }
+    ],
+    claudeCodeModels: { main: "kimi", haiku: "qwen" },
+    claudeCodeSettingsPath: path.join(os.homedir(), ".claude", "settings.json"),
+    claudeCode: { state: "read", baseUrl: BASE, tokenMatches: true, jobs: { main: "kimi", haiku: "qwen" }, allSubagents: false },
+    logs: [logged("kimi", "OpenRouter", { client: "claude-code" }), logged("qwen", "Ollama", { time: minutesAgo(3) })],
+    ...changes
+  });
+  const runCheck = (changes) => setupCheck().runSetupCheck(setupInput(changes));
+  const checkOf = (result, id) => result.checks.find((item) => item.id === id);
+  const problems = (result) => result.checks.filter((item) => item.level === "warn" || item.level === "fail").map((item) => `${item.level} ${item.id}`);
+
+  await check("setup check: with everything in order it is Ready, and each part says so", () => {
+    const result = runCheck();
+    assert.equal(result.overall, "ready");
+    assert.deepEqual(result.checks.map((item) => `${item.group} | ${item.id} | ${item.level}`), [
+      "Gateway | gateway | ok", "Gateway | key-storage | ok", "Providers and models | models | ok", "Claude Code | claude-code | ok", "Claude Desktop | desktop | info", "Recent requests | recent-ok | ok"]);
+    assert.deepEqual([checkOf(result, "gateway").title, checkOf(result, "gateway").detail], ["The gateway is running", "http://127.0.0.1:4317 answers, with 3 models."]);
+    assert.deepEqual([checkOf(result, "models").title, checkOf(result, "models").detail], ["3 models can be used", "From Ollama and OpenRouter."]);
+    assert.equal(checkOf(result, "claude-code").title, "Claude Code is connected");
+  });
+  await check("setup check: a stopped gateway is Not ready, with the reason and a way to start it", () => {
+    const result = runCheck({ gateway: { running: false, error: "Port 4317 is already in use by another program.", health: { ok: true, models: 9 } } });
+    const gateway = checkOf(result, "gateway");
+    assert.deepEqual([result.overall, gateway.level, gateway.title, gateway.action], ["not-ready", "fail", "The gateway is stopped", "start-gateway"]);
+    assert.equal(gateway.detail, "Port 4317 is already in use by another program. Claude Desktop and Claude Code cannot reach your models until it runs. Something already answers on port 4317, maybe another copy of Model Bridge.");
+    const plain = checkOf(runCheck({ gateway: { running: false, error: "", health: { ok: false, error: "connect ECONNREFUSED" } } }), "gateway");
+    assert.equal(plain.detail, "Claude Desktop and Claude Code cannot reach your models until it runs.");
+  });
+  await check("setup check: a gateway that runs but does not answer is Not ready", () => {
+    const result = runCheck({ gateway: { running: true, error: "", health: { ok: false, error: "The operation was aborted due to timeout" } } });
+    assert.deepEqual([result.overall, checkOf(result, "gateway").title, checkOf(result, "gateway").detail], ["not-ready", "The gateway does not answer", "It is running, but http://127.0.0.1:4317/health did not answer: The operation was aborted due to timeout"]);
+  });
+  await check("setup check: without system key storage it is Not ready, with the reason", () => {
+    const result = runCheck({ keyStorage: { available: false, message: "Install a Secret Service such as GNOME Keyring." } });
+    assert.deepEqual([result.overall, checkOf(result, "key-storage").level, checkOf(result, "key-storage").title, checkOf(result, "key-storage").detail], ["not-ready", "fail", "System key storage is unavailable", "Install a Secret Service such as GNOME Keyring."]);
+  });
+  await check("setup check: a provider without a key, or with a key that cannot be read, is a problem and its models are not counted", () => {
+    const providers = [
+      { id: "a", label: "Ollama", enabled: true, key: "not-needed", models: [model("qwen")] },
+      { id: "b", label: "OpenRouter", enabled: true, key: "missing", models: [model("kimi"), model("glm"), model("old", { enabled: false })] },
+      { id: "c", label: "Gemini", enabled: true, key: "unreadable", models: [model("gemini")] },
+      { id: "d", label: "Empty", enabled: true, key: "not-needed", models: [model("nothing", { enabled: false })] },
+      { id: "e", label: "Off", enabled: false, key: "missing", models: [model("off-model")] }
+    ];
+    const result = runCheck({ providers, claudeCodeModels: {}, claudeCode: { state: "missing" } });
+    assert.equal(result.overall, "partly");
+    assert.deepEqual(problems(result), ["warn provider-key:OpenRouter", "warn provider-unreadable:Gemini"]);
+    assert.deepEqual([checkOf(result, "models").title, checkOf(result, "models").detail], ["1 model can be used", "From Ollama."]);
+    const missing = checkOf(result, "provider-key:OpenRouter");
+    assert.deepEqual([missing.title, missing.detail, missing.action], ["OpenRouter has no API key", "Its 2 models are not offered to Claude Desktop or Claude Code until you enter the key on its card.", "providers"]);
+    assert.match(checkOf(result, "provider-unreadable:Gemini").detail, /enter the key again on its card\.$/);
+    assert.deepEqual([checkOf(result, "provider-empty:Empty").level, checkOf(result, "provider-empty:Empty").title], ["info", "Empty has no model switched on"]);
+    assert.equal(result.checks.some((item) => item.id.endsWith(":Off")), false);
+  });
+  await check("setup check: with no model to use it is Not ready", () => {
+    const result = runCheck({ providers: [{ id: "b", label: "OpenRouter", enabled: true, key: "missing", models: [model("kimi")] }], claudeCodeModels: {}, claudeCode: { state: "missing" } });
+    const models = checkOf(result, "models");
+    assert.deepEqual([result.overall, models.level, models.title, models.action], ["not-ready", "fail", "No model can be used", "models"]);
+  });
+  await check("setup check: a fallback that cannot be used is named, and so is each one", () => {
+    const providers = [
+      { id: "a", label: "Ollama", enabled: true, key: "not-needed", models: [model("qwen", { fallbacks: ["phi", "kimi", "gone", "deep"] }), model("phi", { enabled: false }), model("deep"), model("idle", { enabled: false, fallbacks: ["gone"] })] },
+      { id: "b", label: "OpenRouter", enabled: true, key: "missing", models: [model("kimi", { fallbacks: ["gone"] })] }
+    ];
+    const result = runCheck({ providers, claudeCodeModels: {}, claudeCode: { state: "missing" } });
+    assert.deepEqual(problems(result).filter((item) => item.includes("fallback")), ["warn fallback:qwen:phi", "warn fallback:qwen:kimi", "warn fallback:qwen:gone"]);
+    const fallback = checkOf(result, "fallback:qwen:gone");
+    assert.deepEqual([fallback.title, fallback.detail, fallback.action], ["qwen's fallback gone cannot be used", "gone is missing, switched off, or its provider cannot be used, so it is skipped when qwen fails.", "models"]);
+  });
+  await check("setup check: Claude Code with an old gateway key is Not ready, and another gateway or no connection is only a note", () => {
+    const old = runCheck({ claudeCode: { state: "read", baseUrl: BASE, tokenMatches: false, jobs: { main: "kimi", haiku: "qwen" }, allSubagents: false } });
+    const code = checkOf(old, "claude-code");
+    assert.deepEqual([old.overall, code.level, code.title, code.action], ["not-ready", "fail", "Claude Code has an old gateway key", "code"]);
+    assert.match(code.detail, /^The gateway refuses its requests\. Choose Configure CLI and IDE/);
+    const other = checkOf(runCheck({ claudeCode: { state: "read", baseUrl: "http://127.0.0.1:3456", jobs: {}, allSubagents: false } }), "claude-code");
+    assert.deepEqual([other.level, other.title, other.detail], ["info", "Claude Code uses another gateway", "Its settings file sends requests to http://127.0.0.1:3456, not to Model Bridge."]);
+    for (const claudeCode of [{ state: "missing" }, { state: "read", jobs: {}, allSubagents: false }]) {
+      const result = runCheck({ claudeCode });
+      assert.deepEqual([result.overall, checkOf(result, "claude-code").level, checkOf(result, "claude-code").title], ["ready", "info", "Claude Code is not connected"]);
+    }
+  });
+  await check("setup check: a model chosen for a Claude Code job that cannot be used is a problem, connected or not", () => {
+    for (const claudeCode of [{ state: "missing" }, { state: "read", baseUrl: BASE, tokenMatches: true, jobs: { main: "gone", subagents: "kimi", haiku: "qwen", fable: "phi" }, allSubagents: true }]) {
+      const providers = [{ id: "a", label: "Ollama", enabled: true, key: "not-needed", models: [model("qwen"), model("phi", { enabled: false })] }, { id: "b", label: "OpenRouter", enabled: true, key: "missing", models: [model("kimi")] }];
+      const result = runCheck({ providers, claudeCodeModels: { main: "gone", subagents: "kimi", allSubagents: true, haiku: "qwen", fable: "phi" }, claudeCode });
+      assert.deepEqual(problems(result).filter((item) => item.startsWith("warn job")), ["warn job:main", "warn job:subagents", "warn job:fable"]);
+      const main = checkOf(result, "job:main");
+      assert.deepEqual([main.title, main.detail, main.action], ["The model for New sessions cannot be used", "gone is missing, switched off, or its provider cannot be used. Claude Code's requests for it fail.", "code"]);
+      assert.equal(checkOf(result, "job:fable").title, "The model for fable cannot be used");
+    }
+  });
+  await check("setup check: while Claude Code is connected, a job whose model in its settings file differs is a problem", () => {
+    const result = runCheck({ claudeCodeModels: { main: "kimi", haiku: "qwen", opus: "phi" }, claudeCode: { state: "read", baseUrl: BASE, tokenMatches: true, jobs: { main: "their-model", haiku: "qwen" }, allSubagents: false } });
+    assert.deepEqual(problems(result), ["warn job-file:main", "warn job-file:opus"]);
+    assert.deepEqual([checkOf(result, "job-file:main").title, checkOf(result, "job-file:main").detail], ["Claude Code's settings file has another model for New sessions", "Model Bridge has kimi; the file has their-model. Choose Configure CLI and IDE on the Claude Code page to write it again."]);
+    assert.match(checkOf(result, "job-file:opus").detail, /^Model Bridge has phi; the file has none\./);
+    // A file that points elsewhere is not Model Bridge's to compare.
+    assert.deepEqual(problems(runCheck({ claudeCodeModels: { main: "kimi" }, claudeCode: { state: "read", baseUrl: "http://127.0.0.1:3456", jobs: { main: "other" }, allSubagents: false } })), []);
+  });
+  await check("setup check: a Claude Code settings file that cannot be read is a problem, with where and why", () => {
+    const result = runCheck({ claudeCode: { state: "unreadable", error: "It is not valid JSON." } });
+    const code = checkOf(result, "claude-code");
+    assert.deepEqual([result.overall, code.level, code.title, code.action], ["partly", "warn", "Claude Code's settings file cannot be read", "code"]);
+    assert.equal(code.detail, `${path.join(os.homedir(), ".claude", "settings.json")}: It is not valid JSON. Model Bridge does not change the file until it is fixed.`);
+  });
+  await check("setup check: requests for a model no route answers are counted by the ID asked for, most asked first", () => {
+    const unrouted = (id, extra = {}) => logged(id, "", { notRouted: true, status: 404, attempts: 0, upstreamModel: "", ...extra });
+    const logs = [unrouted("claude-opus-5-5"), unrouted("claude-haiku-5-5", { client: "claude-code" }), logged("qwen", "Ollama"), unrouted("claude-haiku-5-5"), unrouted("claude-haiku-5-5")];
+    const result = runCheck({ logs });
+    const item = checkOf(result, "not-routed");
+    assert.deepEqual([result.overall, item.level, item.title, item.action], ["partly", "warn", "4 requests asked for a model no route answers", "code"]);
+    assert.equal(item.detail, "Asked for: claude-haiku-5-5 (3), claude-opus-5-5 (1). If Claude Code asked, choose a model for that job on the Claude Code page; otherwise add a model with that alias.");
+    assert.equal(checkOf(result, "recent-ok"), undefined);
+    const many = runCheck({ logs: ["a", "b", "c", "d", "e", "f", "g"].map((id) => unrouted(`model-${id}`)) });
+    assert.match(checkOf(many, "not-routed").detail, /^Asked for: model-a \(1\), model-b \(1\), model-c \(1\), model-d \(1\), model-e \(1\) and 2 more\./);
+  });
+  await check("setup check: a provider whose latest request failed is named; one that answered since, a refusal before sending and a closed request are not", () => {
+    const failedAt = minutesAgo(2);
+    const logs = [
+      logged("kimi", "OpenRouter", { status: 400, attempts: 0, error: "prompt is too long" }),
+      logged("kimi", "OpenRouter", { status: 401, error: "OpenRouter: invalid key", time: failedAt }),
+      logged("qwen", "Ollama", { status: 499, error: "The client closed the request." }),
+      logged("qwen", "Ollama"),
+      logged("qwen", "Ollama", { status: 502, error: "Ollama: The provider could not be reached." })
+    ];
+    const result = runCheck({ logs });
+    assert.deepEqual(problems(result), ["warn provider-failing:OpenRouter"]);
+    const failing = checkOf(result, "provider-failing:OpenRouter");
+    assert.deepEqual([failing.title, failing.detail, failing.action], ["The latest request to OpenRouter failed", `kimi, ${stamp(failedAt)}: HTTP 401. OpenRouter: invalid key`, "requests"]);
+    const empty = runCheck({ logs: [] });
+    assert.deepEqual([empty.overall, checkOf(empty, "no-requests").level, checkOf(empty, "no-requests").title], ["ready", "info", "No requests yet"]);
+  });
+  await check("setup check: the Claude Desktop note gives the time of the latest request from a client other than Claude Code", () => {
+    const at = minutesAgo(5);
+    const result = runCheck({ logs: [logged("kimi", "OpenRouter", { client: "claude-code" }), logged("qwen", "Ollama", { time: at }), logged("qwen", "Ollama", { time: minutesAgo(9) })] });
+    const desktop = checkOf(result, "desktop");
+    assert.deepEqual([desktop.level, desktop.title, desktop.action], ["info", "Claude Desktop's settings are not checked", "desktop"]);
+    assert.equal(desktop.detail, `Model Bridge cannot read them. The latest request from a client other than Claude Code CLI or IDE, such as Claude Desktop, arrived at ${stamp(at)}.`);
+    assert.match(checkOf(runCheck({ logs: [logged("kimi", "OpenRouter", { client: "claude-code" })] }), "desktop").detail, /no request from a client other than Claude Code CLI or IDE, such as Claude Desktop, has arrived since it opened\./);
+  });
+  await check("setup check: keys and the home folder are replaced in every check, and the report lists each check with its result", () => {
+    const { runSetupCheck, redactChecks, setupReport } = setupCheck();
+    const home = os.homedir();
+    const raw = runSetupCheck(setupInput({
+      claudeCode: { state: "unreadable", error: "Bad file" },
+      logs: [logged("kimi", "OpenRouter", { status: 401, error: "Incorrect API key provided: sk-live-123456 for gw-secret-token" })]
+    }));
+    const checks = redactChecks(raw.checks, { secrets: ["sk-live-123456", "gw-secret-token", ""], home });
+    const text = JSON.stringify(checks);
+    assert.deepEqual([text.includes("sk-live-123456"), text.includes("gw-secret-token"), text.includes(home)], [false, false, false]);
+    assert.match(checkOf({ checks }, "provider-failing:OpenRouter").detail, /Incorrect API key provided: \[redacted\] for \[redacted\]$/);
+    assert.equal(checkOf({ checks }, "claude-code").detail, `${path.join("~", ".claude", "settings.json")}: Bad file. Model Bridge does not change the file until it is fixed.`);
+    // A key that holds another one is replaced whole, whatever order they come in, and an empty home folder changes nothing.
+    const nested = redactChecks([{ id: "x", group: "Gateway", level: "info", title: "Key", detail: "Sent sk-live-123456 to it." }], { secrets: ["sk-live", "sk-live-123456"], home: "" });
+    assert.deepEqual([nested[0].title, nested[0].detail], ["Key", "Sent [redacted] to it."]);
+    const report = setupReport({ overall: raw.overall, checks }, { version: "9.9.9", platform: "win32 x64", time: new Date("2026-12-13T10:05:00") });
+    const lines = report.split("\n");
+    assert.deepEqual(lines.slice(0, 6), ["Model Bridge setup check", "Version: 9.9.9", "System: win32 x64", "Checked: 2026-12-13 10:05", "Result: Partly ready", ""]);
+    assert.ok(lines.includes("Gateway"));
+    assert.ok(lines.includes("- OK: The gateway is running. http://127.0.0.1:4317 answers, with 3 models."));
+    assert.ok(lines.includes(`- Problem: Claude Code's settings file cannot be read. ${path.join("~", ".claude", "settings.json")}: Bad file. Model Bridge does not change the file until it is fixed.`));
+    assert.ok(lines.some((line) => line.startsWith("- Note: Claude Desktop's settings are not checked.")));
+    assert.match(setupReport({ overall: "not-ready", checks: [] }, { version: "1", platform: "linux x64", time: new Date() }), /Result: Not ready/);
   });
   // ---------- usage history file ----------
   const usage = () => require(path.join(__dirname, "..", "dist", "usage.js"));

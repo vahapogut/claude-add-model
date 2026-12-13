@@ -22,8 +22,16 @@ const JOB_VARIABLES = {
   fable: "ANTHROPIC_DEFAULT_FABLE_MODEL"
 } as const;
 const ALL_SUBAGENTS = "CLAUDE_CODE_SUBAGENT_MODEL_FORCE";
-type Job = keyof typeof JOB_VARIABLES;
-const JOBS = Object.keys(JOB_VARIABLES) as Job[];
+export type ClaudeCodeJob = keyof typeof JOB_VARIABLES;
+type Job = ClaudeCodeJob;
+export const CLAUDE_CODE_JOBS = Object.keys(JOB_VARIABLES) as Job[];
+const JOBS = CLAUDE_CODE_JOBS;
+
+/** What Claude Code's settings file holds, for the setup check. The token itself is never returned. */
+export type ClaudeCodeConnection =
+  | { state: "missing" }
+  | { state: "unreadable"; error: string }
+  | { state: "read"; baseUrl?: string; tokenMatches?: boolean; jobs: Partial<Record<Job, string>>; allSubagents: boolean };
 
 /** Checks model choices. With `aliases`, each chosen model must be one of them. */
 export function parseClaudeCodeModels(value: unknown, aliases?: readonly string[]): ClaudeCodeModels {
@@ -46,6 +54,28 @@ export function parseClaudeCodeModels(value: unknown, aliases?: readonly string[
 export async function claudeCodeStatus(target: ClaudeCodeTarget): Promise<{ connected: boolean }> {
   try { return { connected: isConnected((await readSettings(target.settingsPath))?.settings, target.baseUrl) }; }
   catch { return { connected: false }; }
+}
+
+/** Reads the gateway address, whether the token is `token`, and the model for each job. */
+export async function readClaudeCodeConnection(target: Pick<ClaudeCodeTarget, "settingsPath">, token?: string): Promise<ClaudeCodeConnection> {
+  let raw: string;
+  try { raw = await readFile(target.settingsPath, "utf8"); }
+  catch (error) { return isErrno(error, "ENOENT") ? { state: "missing" } : { state: "unreadable", error: error instanceof Error ? error.message : "It could not be read." }; }
+  let parsed: unknown;
+  // The parser's own message can quote part of the file, which may hold other keys.
+  try { parsed = JSON.parse(raw); } catch { return { state: "unreadable", error: "It is not valid JSON." }; }
+  if (!isRecord(parsed)) return { state: "unreadable", error: "It does not hold a JSON object." };
+  if (parsed.env !== undefined && !isRecord(parsed.env)) return { state: "unreadable", error: "Its env setting is not an object." };
+  const env: Settings = isRecord(parsed.env) ? parsed.env : {};
+  const jobs: Partial<Record<Job, string>> = {};
+  for (const job of JOBS) { const value = env[JOB_VARIABLES[job]]; if (typeof value === "string" && value) jobs[job] = value; }
+  return {
+    state: "read",
+    ...(typeof env.ANTHROPIC_BASE_URL === "string" ? { baseUrl: env.ANTHROPIC_BASE_URL } : {}),
+    ...(token !== undefined && typeof env.ANTHROPIC_BASE_URL === "string" ? { tokenMatches: env.ANTHROPIC_AUTH_TOKEN === token } : {}),
+    jobs,
+    allSubagents: env[ALL_SUBAGENTS] === "1"
+  };
 }
 
 /** Points Claude Code at the gateway and at the models chosen for its jobs. `backupPath` is the copy of the file as it was before Model Bridge changed it. */

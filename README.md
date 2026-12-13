@@ -59,6 +59,7 @@ It is the sister project of [antigravity-add-model](https://github.com/vahapogut
 | **Provider list export and import** | **Export list** saves your providers and models to a file without any API key. **Import list** adds what is missing from such a file, on this or another computer, after showing you the addresses it would add. Nothing you already have is changed. |
 | **Dashboard and requests** | Totals for requests, tokens, median duration, and errors, plus the latest 300 requests with result, duration, token counts, retries, and fallbacks. Kept in memory only. |
 | **Request inspector** | Switch on **Keep contents** on the **Requests** page to read what a request contained: the client's request, the request sent to each model tried after translation, the provider's answer, and the answer the client got, with a stream put together into one message. Off by default and kept in memory only. Keys are hidden and base64 data is left out. |
+| **Setup check** | One page says whether Model Bridge is **Ready**, **Partly ready**, or **Not ready**, from the gateway, key storage, each provider's key, fallback models, Claude Code's settings file, and the latest requests. Each problem has a button that opens the page where it is fixed. **Copy report** copies the result without any key, and **Test every model** sends one short request to each model. |
 | **Usage and estimated cost** | Requests, errors, and input, cached, and output tokens for each day and model, kept on your computer for 365 days. Set a model's prices to see an estimated cost. Prompts and answers are never stored. |
 | **Runs in the background** | The gateway can start with the app, keep running in the tray, and open when you sign in. |
 | **Update notice** | Checks GitHub for a newer release when the app opens and once a day, and shows a notice in **Settings** with a link to the release page. It never downloads or installs anything, and the check can be turned off. |
@@ -88,6 +89,10 @@ The app screenshots show demo data and are produced by `npm run e2e`, which driv
 **What a request contained**
 
 ![Request contents window on its Sent to provider part: the request sent to LM Studio, which answered HTTP 503 twice, then the one sent to Ollama, which answered](assets/request-inspector.png)
+
+**Setup check**
+
+![Setup check marked Partly ready: the gateway runs and 7 models can be used, OpenRouter has no API key, and the models chosen for two Claude Code jobs cannot be used](assets/setup-check.png)
 
 **Claude Code terminal and IDE setup**
 
@@ -238,6 +243,20 @@ Comparing them shows whether a problem comes from the client, the translation, o
 
 The contents of the latest 50 requests are kept, fewer when requests are large. They stay in memory and are deleted when you switch **Keep contents** off, clear the list, or quit Model Bridge. Header values that carry keys, such as `Authorization` and `X-Api-Key`, show as `[hidden]`, the provider's key is replaced wherever it appears, and base64 data such as images is left out. Prompts, files, and answers are shown as they are.
 
+## Check your setup
+
+When something does not answer, open **Setup check**. It runs each time the page opens and says **Ready**, **Partly ready**, or **Not ready**.
+
+| Part | What it checks |
+|---|---|
+| Gateway | Whether the gateway runs and answers on `127.0.0.1:4317`, and whether the system keychain can protect keys. |
+| Providers and models | How many models clients can use, a provider that has no API key or whose saved key cannot be read on this computer, and a fallback model that cannot be used. |
+| Claude Code | Whether its settings file can be read and points at Model Bridge with the current gateway key, whether the model chosen for each job can be used, and whether the file holds the models chosen here. |
+| Claude Desktop | Model Bridge cannot read Claude Desktop's settings, so it shows when the latest request from a client other than Claude Code CLI or IDE arrived. |
+| Recent requests | Requests for a model no route answers, and a provider whose latest request failed. |
+
+A problem has a button that opens the page where it is fixed, or starts the gateway. **Copy report** copies the result as text, for an issue report. **Test every model** sends one short request to each model clients can use, one after another. Providers may charge for these requests.
+
 ## Before you rely on it
 
 - **Your Claude subscription models are not listed alongside.** In third-party mode, Claude Desktop runs on the gateway's models only. To go back, choose the Claude.ai sign-in on Claude Desktop's login screen.
@@ -274,6 +293,7 @@ A preset is a starting point, not an allowlist. Any server that speaks one of th
 - An exported provider list holds provider names, API URLs, models, and settings, but no API keys. Extra request headers whose names suggest a credential, such as `Authorization` or `X-Api-Key`, are left out as well. Before a list is imported, Model Bridge shows the API URLs it would add. Requests for those models, and any key you enter for them, go to those addresses, so import only a file you trust.
 - The Claude Code CLI/IDE user settings file contains the gateway key in plain text while connected. Keep it private. **Disconnect** removes the key from that file.
 - With **Keep contents** on (it is off by default), the **Requests** page keeps the latest requests' prompts, files, and answers in memory until you switch it off, clear the list, or quit Model Bridge. They are never written to disk, and header values that carry keys are hidden.
+- **Copy report** on the **Setup check** page replaces provider keys and the gateway key with `[redacted]`, and your home folder with `~`. The report still names your providers and models and quotes the latest error messages, so read it before you post it.
 - Usage totals are saved unencrypted in `usage.json` in the app's data folder. They hold dates, provider and model names, counts, and estimated cost, never prompts or answers. **Clear history** on the **Usage** page empties the file.
 - With **Check for a new version automatically** on (the default), Model Bridge asks GitHub's API for the latest release when it opens and once a day. The request carries no version, identifier, or data about your providers and usage; GitHub sees your IP address, as with any request. Nothing is downloaded or installed, and the link in the notice only ever opens this project's release pages. Turn the check off in **Settings**.
 - The window loads no remote content and has no network access of its own.

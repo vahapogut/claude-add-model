@@ -29,6 +29,7 @@ contextBridge.exposeInMainWorld("modelBridge", {
   getClaudeCodeStatus: () => call("claude-code:status"),
   disconnectClaudeCode: () => call("claude-code:disconnect"),
   setClaudeCodeModels: (models) => call("claude-code:models", models),
+  runSetupCheck: () => call("setup:check"),
   listLog: () => call("log:list"),
   clearLog: () => call("log:clear"),
   getLogDetail: (id) => call("log:detail", id),

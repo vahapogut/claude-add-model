@@ -155,6 +155,9 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse,
     return;
   }
   const trace = !isCount && options.inspect?.() ? new Trace(request.method ?? "POST", pathname, request.headers, body) : undefined;
+  // Model Bridge adds this header to Claude Code's settings, so it tells Claude Code CLI and IDE requests from the rest.
+  const fromClaudeCode = request.headers["x-model-bridge-client"] === "claude-code";
+  const client = fromClaudeCode ? { client: "claude-code" as const } : {};
   const all = listCandidates(options.profiles());
   const requested = (body.model as string).replace(/\[1m\]$/i, "");
   const routeAlias = requested.startsWith(CLAUDE_CODE_MODEL_PREFIX) ? requested.slice(CLAUDE_CODE_MODEL_PREFIX.length)
@@ -162,7 +165,6 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse,
   const primary = all.find((candidate) => desktopGatewayModelId(candidate.resolved.profile.id, candidate.route) === routeAlias)
     ?? all.find((candidate) => candidate.route.desktopModelId === routeAlias);
   if (!primary) {
-    const fromClaudeCode = request.headers["x-model-bridge-client"] === "claude-code";
     const message = `Model Bridge has no enabled model called "${requested}".${fromClaudeCode ? " On Model Bridge's Claude Code page, choose which of your models Claude Code uses for each job." : ""}`;
     const payload = anthroError("not_found_error", message);
     sendJson(response, 404, payload);
@@ -170,7 +172,7 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse,
     // Listed so a client asking for a model that is not set up, such as one for background work, shows in Requests.
     if (!isCount) options.onLog?.({
       id: randomUUID(), time: new Date().toISOString(), model: requested, provider: "", upstreamModel: "", stream: body.stream === true, status: 404, durationMs: 0,
-      inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, attempts: 0, error: message, notRouted: true
+      inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, attempts: 0, error: message, notRouted: true, ...client
     }, trace?.detail());
     return;
   }
@@ -206,7 +208,7 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse,
       id: randomUUID(), time: new Date().toISOString(), model: used.route.desktopModelId, provider: used.resolved.profile.label,
       upstreamModel: used.route.upstreamModelId, format: used.resolved.profile.apiFormat, stream: streaming, status, durationMs: Date.now() - started,
       ...tokens, ...(cost !== undefined ? { cost } : {}), attempts,
-      ...(used !== primary ? { fallbackFrom: primary.route.desktopModelId } : {}), ...(error ? { error } : {})
+      ...(used !== primary ? { fallbackFrom: primary.route.desktopModelId } : {}), ...(error ? { error } : {}), ...client
     }, trace?.detail());
   };
   if (clientAbort.signal.aborted) { log(499, undefined, "The client closed the request."); return; }

@@ -549,6 +549,111 @@ async function run() {
     assert.equal((await page("return window.modelBridge.exportConfig();")).models, 7);
     assert.equal(JSON.parse(fs.readFileSync(target, "utf8")).inferenceModels.length, 7);
   });
+  // ---------- setup check ----------
+  const checkRows = () => page("return [...document.querySelectorAll('#check-groups .sc-row')].map((row) => `${row.dataset.level} ${row.dataset.check}`);");
+  const checkRow = (id) => `document.querySelector('#check-groups .sc-row[data-check=${JSON.stringify(id)}]')`;
+  const rowText = (id, part) => page(`return ${checkRow(id)}.querySelector('.sc-${part}').textContent;`);
+  const recheck = async () => { await page("document.getElementById('check-groups').dataset.checked = '';"); await click("#check-refresh"); await until("document.getElementById('check-groups').dataset.checked === 'yes'", "the setup check to run"); };
+  await check("the setup check says what is not ready, and why", async () => {
+    // The request list was cleared by an earlier step, so a background request for a model that is not set up is sent again.
+    const unrouted = await fetch(`http://127.0.0.1:${GATEWAY}/v1/messages`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "anthropic-version": "2023-06-01", "x-model-bridge-client": "claude-code" }, body: JSON.stringify({ model: "claude-haiku-5-5", max_tokens: 64, messages: [{ role: "user", content: "Title this chat." }] }) });
+    assert.equal(unrouted.status, 404);
+    await tab("check");
+    await until("document.getElementById('check-groups').dataset.checked === 'yes'", "the setup check to run");
+    assert.equal(await text("#page-title"), "Setup check");
+    assert.equal(await text("#check-overall"), "Partly ready");
+    const rows = await checkRows();
+    for (const expected of ["ok gateway", "ok key-storage", "ok models", "warn provider-key:OpenRouter", "info claude-code", "warn job:main", "warn job:subagents", "info desktop", "warn not-routed"]) assert.ok(rows.includes(expected), `${expected} in ${rows.join(", ")}`);
+    assert.equal(rows.some((row) => row.startsWith("fail")), false, rows.join(", "));
+    assert.equal(await rowText("models", "title"), "7 models can be used");
+    assert.equal(await rowText("provider-key:OpenRouter", "detail"), "Its 2 models are not offered to Claude Desktop or Claude Code until you enter the key on its card.");
+    assert.match(await rowText("not-routed", "detail"), /^Asked for: claude-haiku-5-5 \(1\)\./);
+    assert.equal(await page(`return ${checkRow("gateway")}.querySelector('[data-action=fix]');`), null, "a check that is fine has no button");
+    await shot("setup-check");
+  });
+  await check("a check's button opens the page where it is fixed", async () => {
+    assert.equal(await page(`return ${checkRow("provider-key:OpenRouter")}.querySelector('[data-action=fix]').textContent;`), "Open Providers");
+    await page(`${checkRow("provider-key:OpenRouter")}.querySelector('[data-action=fix]').click();`);
+    await until("document.getElementById('page-title').textContent === 'Providers'", "the Providers page to open");
+    await tab("check");
+    await until("document.getElementById('check-groups').dataset.checked === 'yes'", "the setup check to run again");
+  });
+  await check("Copy report copies every check without any key", async () => {
+    await page("window.__copied = []; navigator.clipboard.writeText = async (value) => { window.__copied.push(value); };");
+    await click("#check-copy");
+    await until("window.__copied.length === 1", "the report to be copied");
+    const report = (await page("return window.__copied[0];"));
+    assert.deepEqual(report.split("\n").slice(0, 5), ["Model Bridge setup check", `Version: ${appVersion}`, `System: ${process.platform} ${process.arch}`, report.split("\n")[3], "Result: Partly ready"]);
+    assert.ok(report.includes("\n- Problem: OpenRouter has no API key. Its 2 models"), report);
+    assert.ok(report.includes("\n- OK: The gateway is running. http://127.0.0.1:4317 answers, with 7 models."), report);
+    assert.equal([token, "demo-key-not-real"].some((value) => report.includes(value)), false);
+    assert.equal(await text("#toast"), "Copied the setup check. It holds no API key.");
+  });
+  await check("Claude Code with an old gateway key makes the check Not ready, and a settings file that cannot be read is named", async () => {
+    const before = fs.readFileSync(claudeCodeSettings, "utf8");
+    try {
+      fs.writeFileSync(claudeCodeSettings, JSON.stringify({ env: { ANTHROPIC_BASE_URL: `http://127.0.0.1:${GATEWAY}`, ANTHROPIC_AUTH_TOKEN: "an-old-key", ANTHROPIC_DEFAULT_HAIKU_MODEL: "their-model" } }));
+      await recheck();
+      assert.equal(await text("#check-overall"), "Not ready");
+      const rows = await checkRows();
+      assert.ok(rows.includes("fail claude-code") && rows.includes("warn job-file:haiku"), rows.join(", "));
+      assert.equal(await rowText("claude-code", "title"), "Claude Code has an old gateway key");
+      assert.equal(await rowText("job-file:haiku", "detail"), "Model Bridge has qwen3-coder; the file has their-model. Choose Configure CLI and IDE on the Claude Code page to write it again.");
+      assert.equal(await page(`return ${checkRow("claude-code")}.querySelector('[data-action=fix]').textContent;`), "Open Claude Code");
+      fs.writeFileSync(claudeCodeSettings, '{ "env": { "MY_KEY": "sk-mine" } oops');
+      await recheck();
+      assert.equal(await page(`return ${checkRow("claude-code")}.dataset.level;`), "warn");
+      const detail = await rowText("claude-code", "detail");
+      assert.ok(detail.endsWith(`settings.json: It is not valid JSON. Model Bridge does not change the file until it is fixed.`), detail);
+      assert.equal([os.homedir(), "sk-mine"].some((value) => detail.includes(value)), false, detail);
+    } finally { fs.writeFileSync(claudeCodeSettings, before); }
+    await recheck();
+    assert.equal(await text("#check-overall"), "Partly ready");
+  });
+  await check("Test every model sends one short request to each model you can use, and shows each answer", async () => {
+    // Gemini's address is a real one, so it is switched off: only the loopback servers may be called.
+    await tab("providers");
+    await page(`${cardOf("Google Gemini")}.querySelector('[data-action=toggle]').click();`);
+    await until(`${cardOf("Google Gemini")}.querySelector('[data-action=toggle]').textContent === 'Enable'`, "Gemini to be switched off");
+    try {
+      const usable = (await savedProfiles()).filter((profile) => profile.enabled && (profile.auth === "none" || profile.hasKey)).flatMap((profile) => profile.models.filter((item) => item.enabled).map((item) => ({ alias: item.desktopModelId, url: profile.upstreamBaseUrl })));
+      assert.ok(usable.length > 0 && usable.every((item) => /^http:\/\/(127\.0\.0\.1|localhost):43995\//.test(item.url)), `only loopback models may be tested: ${JSON.stringify(usable)}`);
+      await tab("check");
+      const calls = received.length;
+      await click("#check-test-all");
+      await until(`document.querySelectorAll('#check-test-body tr[data-result]').length === ${usable.length}`, "every model to be tested");
+      await until("!document.getElementById('check-test-all').disabled", "the test to finish");
+      assert.equal(received.length - calls, usable.length);
+      assert.equal(await page("return document.getElementById('check-test-wrap').offsetParent !== null;"), true, "the results table is shown");
+      const results = await page("return Object.fromEntries([...document.querySelectorAll('#check-test-body tr')].map((row) => [row.dataset.alias, `${row.dataset.result} ${row.cells[2].textContent}`]));");
+      assert.deepEqual(Object.keys(results).sort(), usable.map((item) => item.alias).sort());
+      assert.match(results["qwen3-coder"], /^ok Answered in .+: ready$/);
+      assert.match(results["phi-mini"], /^failed HTTP 404: /);
+      assert.match(results.devstral, /^failed HTTP 503: /);
+    } finally {
+      await tab("providers");
+      await page(`${cardOf("Google Gemini")}.querySelector('[data-action=toggle]').click();`);
+      await until(`${cardOf("Google Gemini")}.querySelector('[data-action=toggle]').textContent === 'Disable'`, "Gemini to be switched on again");
+    }
+  });
+  await check("with the gateway stopped the check is Not ready, and its button starts the gateway", async () => {
+    await click("#toggle-gateway");
+    await until("document.getElementById('status-text').textContent === 'Stopped'", "the gateway to stop");
+    try {
+      await tab("check");
+      await until("document.getElementById('check-groups').dataset.checked === 'yes'", "the setup check to run");
+      assert.equal(await text("#check-overall"), "Not ready");
+      assert.deepEqual([await page(`return ${checkRow("gateway")}.dataset.level;`), await rowText("gateway", "title")], ["fail", "The gateway is stopped"]);
+      assert.equal(await page(`return ${checkRow("gateway")}.querySelector('[data-action=fix]').textContent;`), "Start gateway");
+      await page("document.getElementById('check-groups').dataset.checked = '';");
+      await page(`${checkRow("gateway")}.querySelector('[data-action=fix]').click();`);
+      await until("document.getElementById('status-text').textContent === 'Running'", "the gateway to start");
+      await until("document.getElementById('check-groups').dataset.checked === 'yes'", "the setup check to run again");
+      assert.equal(await page(`return ${checkRow("gateway")}.dataset.level;`), "ok");
+    } finally {
+      if (await text("#status-text") !== "Running") { await click("#toggle-gateway"); await until("document.getElementById('status-text').textContent === 'Running'", "the gateway to start again"); }
+    }
+  });
   await check("an imported provider can be changed before it has a key, and its models are listed once the key is saved", async () => {
     await tab("models");
     assert.match(await page(`return ${group("OpenRouter")}.querySelector('.mm-group-title').textContent;`), /API key missing$/);

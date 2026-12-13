@@ -4,7 +4,14 @@ const $ = (id) => document.getElementById(id);
 const DEFAULT_BEHAVIOR = "claude-sonnet-5";
 const MAX_MODELS = 100;
 const FORMAT_NAMES = { openai: "OpenAI compatible", responses: "OpenAI Responses", anthropic: "Anthropic", google: "Gemini" };
-const TITLES = { dashboard: "Dashboard", models: "Models", providers: "Providers", requests: "Requests", usage: "Usage", desktop: "Claude Desktop", code: "Claude Code", settings: "Settings" };
+const TITLES = { dashboard: "Dashboard", models: "Models", providers: "Providers", requests: "Requests", usage: "Usage", desktop: "Claude Desktop", code: "Claude Code", check: "Setup check", settings: "Settings" };
+const CHECK_ICONS = { ok: "✓", info: "i", warn: "!", fail: "✕" };
+const CHECK_ACTIONS = { "start-gateway": "Start gateway", models: "Open Models", providers: "Open Providers", code: "Open Claude Code", desktop: "Open Claude Desktop", requests: "Open Requests" };
+const CHECK_OVERALL = {
+  ready: ["Ready", "green", "Claude Desktop and Claude Code can use your models."],
+  partly: ["Partly ready", "yellow", "Some things need attention. Each one says where to fix it."],
+  "not-ready": ["Not ready", "red", "Something stops your models from answering. Fix the blocking items first."]
+};
 
 const INSPECT_HINTS = {
   client: "The request as the client sent it.",
@@ -26,6 +33,8 @@ let usageRange = "month";
 let editingProviderId = null;
 let editingModel = null; // { profileId, alias } while an existing model is open
 let inspected = null; // { detail, part } while a request's contents are open
+let setupResult = null; // { overall, checks, report } from the last setup check
+let checkTests = []; // [{ alias, name, provider, profileId, result }] from Test every model
 let toastTimer;
 
 // ---------- small helpers ----------
@@ -73,6 +82,7 @@ function setTab(name) {
   // The settings file can change outside the app, so its state is read again when the view opens.
   if (name === "code") guard(refreshClaudeCode)();
   if (name === "usage") guard(refreshUsage)();
+  if (name === "check") guard(runSetupCheck)();
 }
 function showModal(id) { $(id).classList.remove("hidden"); }
 function hideModals() { for (const modal of document.querySelectorAll(".modal-backdrop")) modal.classList.add("hidden"); }
@@ -372,6 +382,64 @@ async function checkForUpdate() {
 
 function renderAll() { renderStatus(); renderDashboard(); renderModels(); renderProviders(); renderRequests(); renderUsage(); renderJobs(); }
 
+// ---------- setup check ----------
+
+async function runSetupCheck() {
+  // Cleared at once, so a check that is still running is never mistaken for the last one.
+  $("check-groups").dataset.checked = "";
+  setupResult = await api.runSetupCheck();
+  renderSetupCheck();
+  $("check-groups").dataset.checked = "yes";
+}
+function renderSetupCheck() {
+  const [label, tone, sentence] = CHECK_OVERALL[setupResult.overall];
+  const count = (level) => setupResult.checks.filter((item) => item.level === level).length;
+  const counts = [count("fail") ? `${count("fail")} blocking` : "", count("warn") ? plural(count("warn"), "problem") : ""].filter(Boolean).join(", ");
+  $("check-overall").textContent = label; $("check-overall").className = `sc-badge ${tone}`;
+  $("check-summary").textContent = counts ? `${sentence} ${counts}.` : sentence;
+  const groups = [...new Set(setupResult.checks.map((item) => item.group))];
+  $("check-groups").replaceChildren(...groups.map((group) => h("div", { class: "form-section sc-group" }, h("h3", { text: group }), setupResult.checks.filter((item) => item.group === group).map(setupRow))));
+}
+function setupRow(item) {
+  return h("div", { class: "sc-row", dataset: { check: item.id, level: item.level } },
+    h("span", { class: `sc-icon ${item.level}`, text: CHECK_ICONS[item.level], title: item.level }),
+    h("div", {}, h("div", { class: "sc-title", text: item.title }), item.detail ? h("div", { class: "sc-detail", text: item.detail }) : null),
+    item.action ? button(CHECK_ACTIONS[item.action], guard(() => fixSetup(item.action)), { small: true, action: "fix" }) : null);
+}
+async function fixSetup(action) {
+  if (action !== "start-gateway") { setTab(action); return; }
+  await setGateway(true);
+  await runSetupCheck();
+}
+async function copySetupReport() {
+  if (!setupResult) await runSetupCheck();
+  await navigator.clipboard.writeText(setupResult.report);
+  notify("Copied the setup check. It holds no API key.");
+}
+async function testEveryModel() {
+  const models = listedModels();
+  if (!models.length) { notify("There is no model to test yet. Add a provider with a model first.", true); return; }
+  checkTests = models.map(({ profile, model }) => ({ alias: model.desktopModelId, name: model.displayName || model.desktopModelId, provider: profile.label, profileId: profile.id, result: null }));
+  const trigger = $("check-test-all"); trigger.disabled = true;
+  try {
+    for (const [index, item] of checkTests.entries()) {
+      trigger.textContent = `Testing ${index + 1} of ${checkTests.length}…`; renderCheckTests();
+      try { item.result = await runTest(item.profileId, item.alias); }
+      catch (error) { item.result = { ok: false, text: error.message || "The test could not run." }; }
+      testResults.set(item.alias, item.result);
+    }
+  } finally { trigger.disabled = false; trigger.textContent = "Test every model"; renderCheckTests(); renderModels(); }
+  const failures = checkTests.filter((item) => !item.result?.ok).length;
+  notify(failures ? `${plural(failures, "model")} did not answer. Each row says why.` : `All ${plural(checkTests.length, "model")} answered.`, failures > 0);
+}
+function renderCheckTests() {
+  $("check-test-wrap").classList.toggle("hidden", checkTests.length === 0);
+  $("check-test-body").replaceChildren(...checkTests.map((item) => h("tr", { dataset: item.result ? { alias: item.alias, result: item.result.ok ? "ok" : "failed" } : { alias: item.alias } },
+    h("td", {}, h("div", { text: item.name }), item.name !== item.alias ? h("div", { class: "mono sc-alias", text: item.alias }) : null),
+    h("td", { text: item.provider }),
+    h("td", { class: item.result ? (item.result.ok ? "sc-pass" : "sc-fail") : "sc-wait", text: item.result ? item.result.text : "Waiting…" }))));
+}
+
 // ---------- provider window ----------
 
 function parseHeaders(text) {
@@ -595,16 +663,17 @@ document.addEventListener("keydown", (event) => {
 });
 $("sidebar-toggle").addEventListener("click", () => $("sidebar").classList.toggle("collapsed"));
 
-$("toggle-gateway").addEventListener("click", async () => {
+async function setGateway(running) {
   try {
-    if (state.isRunning) { await api.stopGateway(); state.isRunning = false; notify("Gateway stopped. Claude Desktop and Claude Code cannot reach your models until it runs again."); }
+    if (!running) { await api.stopGateway(); state.isRunning = false; notify("Gateway stopped. Claude Desktop and Claude Code cannot reach your models until it runs again."); }
     else {
       if (!listedModels().length) { notify("Add a provider with at least one listed model first.", true); return; }
       await api.startGateway(); state.isRunning = true; state.gatewayError = ""; notify(`Gateway running with ${plural(listedModels().length, "model")}.`);
     }
   } catch (error) { state.gatewayError = error.message || ""; notify(error.message || "The gateway could not be started.", true); }
   renderStatus();
-});
+}
+$("toggle-gateway").addEventListener("click", () => setGateway(!state.isRunning));
 
 $("add-model").addEventListener("click", () => openModelModal());
 $("add-provider").addEventListener("click", () => openProviderModal());
@@ -618,6 +687,9 @@ $("configure-claude-code").addEventListener("click", guard(configureClaudeCode))
 $("disconnect-claude-code").addEventListener("click", guard(disconnectClaudeCode));
 for (const input of [...document.querySelectorAll("[data-job]"), $("cc-all-subagents")]) input.addEventListener("change", guard(saveJobs));
 $("open-claude-code-docs").addEventListener("click", () => api.openClaudeCodeDocs());
+$("check-refresh").addEventListener("click", guard(runSetupCheck));
+$("check-copy").addEventListener("click", guard(copySetupReport));
+$("check-test-all").addEventListener("click", guard(testEveryModel));
 $("clear-log").addEventListener("click", guard(async () => { await api.clearLog(); state.logs = []; renderDashboard(); renderRequests(); }));
 for (const item of $("usage-range").children) item.addEventListener("click", () => { usageRange = item.dataset.range; renderUsage(); });
 $("clear-usage").addEventListener("click", guard(async () => {

@@ -76,6 +76,8 @@ export interface RequestLogEntry {
   error?: string;
   /** The request inspector kept this request's contents. They may have been dropped since for newer ones. */
   hasDetail?: true;
+  /** The request carried the header Model Bridge adds to Claude Code's settings, so it came from Claude Code CLI or IDE. */
+  client?: "claude-code";
 }
 
 export interface AppSettings {

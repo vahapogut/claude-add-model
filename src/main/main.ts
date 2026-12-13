@@ -7,11 +7,12 @@ import { desktopGatewayModelId, discoverProviderModels, listCandidates, probeRou
 import { deleteProfile, getProfileWithSecret, importProviders, publicProfile, readSettings, readStore, resolveEnabledProfiles, saveProfile, setProfileEnabled, writeClaudeCodeModels, writeSettings } from "./store";
 import { secureStorageAvailable, secureStorageUnavailableMessage } from "./secure-storage";
 import { PROVIDERS } from "../providers";
-import { claudeCodeStatus, connectClaudeCode, disconnectClaudeCode, parseClaudeCodeModels, type ClaudeCodeTarget } from "../claude-code";
+import { claudeCodeStatus, connectClaudeCode, disconnectClaudeCode, parseClaudeCodeModels, readClaudeCodeConnection, type ClaudeCodeTarget } from "../claude-code";
 import { UsageHistory } from "../usage";
 import { RELEASES_PAGE, UpdateChecker } from "../update";
 import { buildProviderList, readProviderList } from "../provider-list";
 import { InspectorStore, type RequestDetail } from "../inspector";
+import { redactChecks, runSetupCheck, setupReport, type ProviderState, type SetupInput } from "../setup-check";
 
 const GATEWAY_PORT = 4317;
 const MAX_LOG_ENTRIES = 300;
@@ -422,6 +423,8 @@ function registerIpc(): void {
     return { settings, written: connected };
   });
 
+  ipcMain.handle("setup:check", async (event) => { assertTrusted(event); return checkSetup(); });
+
   ipcMain.handle("log:list", (event) => { assertTrusted(event); return logs; });
   ipcMain.handle("log:clear", (event) => { assertTrusted(event); logs = []; inspector.clear(); return true; });
   ipcMain.handle("log:detail", (event, id: unknown) => { assertTrusted(event); return typeof id === "string" ? inspector.get(id) ?? null : null; });
@@ -484,17 +487,71 @@ function claudeCodeTarget(): ClaudeCodeTarget {
   return { settingsPath: join(root, "settings.json"), baseUrl: `http://127.0.0.1:${GATEWAY_PORT}` };
 }
 
-async function getLocalGatewayState(): Promise<string> {
-  if (!secureStorageAvailable()) throw new Error(secureStorageUnavailableMessage());
-  const path = join(app.getPath("userData"), "gateway-state.json");
+/** Says what is ready and what is not. Provider keys, the gateway key and the home folder are taken out of every line. */
+async function checkSetup() {
+  const secrets: string[] = [];
+  const providers: ProviderState[] = [];
+  for (const stored of (await readStore()).profiles) {
+    let key: ProviderState["key"] = "not-needed";
+    if (stored.auth !== "none" && !stored.secretCiphertext) key = "missing";
+    else if (stored.auth !== "none") {
+      try { const { secret } = await getProfileWithSecret(stored.id); if (secret) secrets.push(secret); key = "saved"; }
+      catch { key = "unreadable"; }
+    }
+    providers.push({ id: stored.id, label: stored.label, enabled: stored.enabled, key, models: stored.models });
+  }
+  const token = await savedGatewayToken().catch(() => undefined);
+  if (token) secrets.push(token);
+  const target = claudeCodeTarget();
+  const input: SetupInput = {
+    port: GATEWAY_PORT,
+    gateway: { running: gateway !== null, error: gatewayError, health: await probeHealth() },
+    keyStorage: { available: secureStorageAvailable(), message: secureStorageUnavailableMessage() },
+    providers,
+    claudeCodeModels: settings.claudeCodeModels,
+    claudeCodeSettingsPath: target.settingsPath,
+    claudeCode: await readClaudeCodeConnection(target, token),
+    logs
+  };
+  const result = runSetupCheck(input);
+  const redacted = { overall: result.overall, checks: redactChecks(result.checks, { secrets, home: app.getPath("home") }) };
+  return { ...redacted, report: setupReport(redacted, { version: APP_VERSION, platform: `${process.platform} ${process.arch}`, time: new Date() }) };
+}
+
+/** Asks whatever listens on the gateway's port for its health, as a client would. */
+async function probeHealth(): Promise<SetupInput["gateway"]["health"]> {
   try {
-    const parsed: unknown = JSON.parse(await readFile(path, "utf8"));
+    const response = await fetch(`http://127.0.0.1:${GATEWAY_PORT}/health`, { signal: AbortSignal.timeout(2000) });
+    const body: unknown = await response.json().catch(() => undefined);
+    if (response.ok && typeof body === "object" && body !== null && "status" in body && body.status === "ok") {
+      return { ok: true, models: "models" in body && typeof body.models === "number" ? body.models : 0 };
+    }
+    return { ok: false, error: `it answered with HTTP ${response.status}.` };
+  } catch (error) {
+    if (error instanceof Error && error.name === "TimeoutError") return { ok: false, error: "no answer within 2 seconds." };
+    const code = error instanceof Error && error.cause instanceof Error && "code" in error.cause ? String(error.cause.code) : "";
+    return { ok: false, error: code === "ECONNREFUSED" ? "nothing listens on the port." : messageOf(error) };
+  }
+}
+
+/** The saved gateway key, or undefined when none has been made yet. */
+async function savedGatewayToken(): Promise<string | undefined> {
+  if (!secureStorageAvailable()) throw new Error(secureStorageUnavailableMessage());
+  try {
+    const parsed: unknown = JSON.parse(await readFile(join(app.getPath("userData"), "gateway-state.json"), "utf8"));
     if (typeof parsed === "object" && parsed !== null && "encryptedToken" in parsed && typeof parsed.encryptedToken === "string") {
       return safeStorage.decryptString(Buffer.from(parsed.encryptedToken, "base64"));
     }
   } catch (error) {
     if (!isErrno(error, "ENOENT")) throw error;
   }
+  return undefined;
+}
+
+async function getLocalGatewayState(): Promise<string> {
+  const saved = await savedGatewayToken();
+  if (saved) return saved;
+  const path = join(app.getPath("userData"), "gateway-state.json");
   const token = randomBytes(32).toString("base64url");
   const encryptedToken = safeStorage.encryptString(token).toString("base64");
   await writeFile(path, `${JSON.stringify({ encryptedToken })}\n`, { encoding: "utf8", mode: 0o600 });
