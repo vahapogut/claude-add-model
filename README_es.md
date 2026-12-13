@@ -36,6 +36,7 @@ Este proyecto es independiente, no está afiliado a Anthropic ni cuenta con su r
 | Gestión de modelos | Añade modelos manualmente o descúbrelos; busca, edita, duplica y activa o desactiva modelos y proveedores. |
 | Prueba de conexión | Envía una solicitud breve y muestra la respuesta o el error del proveedor. |
 | Opciones por modelo | Configura el alias, el comportamiento de Claude, el esfuerzo máximo y la opción de contexto de 1 M. Un límite de tokens de salida y una ventana de contexto mantienen cada solicitud dentro de lo que acepta un modelo más pequeño. |
+| Imágenes para modelos que no las leen | Desactiva **Reads images** en un modelo que no lee imágenes y elige uno de tus modelos en **Describe images with**. Ese modelo describe cada imagen que se le envía, y la descripción ocupa su lugar. Sin un modelo elegido, una nota indica que la imagen se omitió, en lugar de un error del proveedor. |
 | Reintentos y alternativas | Reintenta errores de red, límites de velocidad y errores del servidor; puede probar hasta tres modelos alternativos antes de que empiece la respuesta. |
 | Modelos para cada tarea de Claude Code | Elige cuál de tus modelos usa Claude Code para las sesiones nuevas, los subagentes, las tareas en segundo plano y cuando algo pide `sonnet`, `opus` o `fable`. Las solicitudes a un modelo que ninguna ruta atiende aparecen en **Requests** como **Not routed**. |
 | Panel | Consulta solicitudes, tokens, duración y errores; las últimas 300 solicitudes solo se guardan en memoria. |

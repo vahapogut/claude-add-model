@@ -53,6 +53,7 @@ It is the sister project of [antigravity-add-model](https://github.com/vahapogut
 | **Model management** | Add models by hand, or fetch the provider's list and tick the ones you want. Search, edit, duplicate, switch a model or a whole provider on and off, and set the name shown in the picker. |
 | **Connection test** | **Test** sends one short request to the model and shows the answer or the provider's error. |
 | **Per-model limits** | The Claude model it behaves like, the highest effort level, and whether a 1M-context variant is offered. An output token limit and a context window keep each request within what a smaller model accepts. |
+| **Images for models that cannot read them** | Switch off **Reads images** for a model that cannot read images, and choose one of your models under **Describe images with**. Each image sent to it is then described by that model, and the description goes in its place. With no model chosen, a note says the image was left out, so the provider does not answer with an error. |
 | **Retries and fallbacks** | Network errors, rate limits, and server errors are retried. If a model keeps failing before it starts answering, up to three fallback models are tried in order, across providers. |
 | **Models for each Claude Code job** | Choose which of your models Claude Code uses for new sessions, subagents, background tasks, and when something asks for `sonnet`, `opus`, or `fable`. Requests for a model that no route answers are listed as **Not routed**. |
 | **Request settings** | Extra request headers, response timeout, and retry count for each provider. |
@@ -81,6 +82,10 @@ The app screenshots show demo data and are produced by `npm run e2e`, which driv
 | Requests | Claude Desktop setup |
 |---|---|
 | ![Requests with results, durations, and token counts](assets/requests.png) | ![Three setup steps and export options](assets/claude-desktop.png) |
+
+**Describe images with**
+
+![Models page with llava chosen under Describe images with, and DeepSeek R1 marked No images](assets/describe-images.png)
 
 **Usage and estimated cost**
 
@@ -228,6 +233,17 @@ On the same page, choose a model for each job Claude Code has. While Claude Code
 
 With no model for new sessions and none picked with `/model`, Claude Code asks for a Claude model that no route answers, and the request fails. Model Bridge lists every such request in **Requests** as **Not routed**, under the ID the client asked for, so a job that still needs a model shows up there. Claude Code itself shows its own message for it, not the gateway's.
 
+## Images for models that cannot read them
+
+Many local and low-cost models cannot read images, and their provider answers a request with an image with an error. For such a model, open its **Edit** window and switch off **Reads images**. Then, on the **Models** page, choose one of your models that can read images under **Describe images with**.
+
+When a request for that model holds images, Model Bridge first sends each image to the chosen model and asks it to describe the image, copying out any text such as code, error messages, and numbers. The description takes the image's place, marked as written by the chosen model. A fallback model that reads images gets the images themselves.
+
+- The same image is described once. Descriptions of the latest 200 images are kept in memory and deleted when Model Bridge quits.
+- Each description is a request of its own on the **Requests** page, marked **Describes an image for** the model, and its tokens count in **Usage**. Providers may charge for it.
+- With no model chosen, or when the chosen model fails, each image is replaced by a note that says why, and the request still goes ahead. **Setup check** says when images are left out.
+- A description is text. Fine detail, layout, and small print can be lost.
+
 ## See what a request contained
 
 When a model answers badly or fails, switch on **Keep contents** on the **Requests** page. Each request made while it is on gets a **View** button with four parts:
@@ -250,7 +266,7 @@ When something does not answer, open **Setup check**. It runs each time the page
 | Part | What it checks |
 |---|---|
 | Gateway | Whether the gateway runs and answers on `127.0.0.1:4317`, and whether the system keychain can protect keys. |
-| Providers and models | How many models clients can use, a provider that has no API key or whose saved key cannot be read on this computer, and a fallback model that cannot be used. |
+| Providers and models | How many models clients can use, a provider that has no API key or whose saved key cannot be read on this computer, a fallback model that cannot be used, and models that cannot read images while no usable model describes them. |
 | Claude Code | Whether its settings file can be read and points at Model Bridge with the current gateway key, whether the model chosen for each job can be used, and whether the file holds the models chosen here. |
 | Claude Desktop | Model Bridge cannot read Claude Desktop's settings, so it shows when the latest request from a client other than Claude Code CLI or IDE arrived. |
 | Recent requests | Requests for a model no route answers, and a provider whose latest request failed. |
@@ -265,7 +281,7 @@ A problem has a button that opens the page where it is fixed, or starts the gate
 - **The model choices for each Claude Code job were checked with v2.1.345 on Windows**, in `claude -p` runs through the gateway against a simulated provider: new sessions, subagents, the every-subagent box, and the `haiku`, `sonnet`, `opus`, and `fable` names each reached the chosen model. No background task ran in those runs, so that use of the background model was not seen. They were not tried with real providers.
 - **macOS and Linux packages build in CI, but their Claude Desktop and Claude Code sessions have not yet been manually verified on those operating systems.**
 - **The gateway must be running** for Claude Desktop to answer. Turn on **Start the gateway when Model Bridge opens** and **Keep running in the tray** if you use it daily.
-- **A model is only as capable as its provider.** Listing a model does not give it tool use, image input, reasoning, or a long context window. If it accepts fewer output tokens or a shorter prompt than the Claude model it behaves like, set its output token limit and context window.
+- **A model is only as capable as its provider.** Listing a model does not give it tool use, image input, reasoning, or a long context window. If it accepts fewer output tokens or a shorter prompt than the Claude model it behaves like, set its output token limit and context window. For a model that cannot read images, see [Images for models that cannot read them](#images-for-models-that-cannot-read-them).
 
 ## Translation limits
 
@@ -293,6 +309,7 @@ A preset is a starting point, not an allowlist. Any server that speaks one of th
 - An exported provider list holds provider names, API URLs, models, and settings, but no API keys. Extra request headers whose names suggest a credential, such as `Authorization` or `X-Api-Key`, are left out as well. Before a list is imported, Model Bridge shows the API URLs it would add. Requests for those models, and any key you enter for them, go to those addresses, so import only a file you trust.
 - The Claude Code CLI/IDE user settings file contains the gateway key in plain text while connected. Keep it private. **Disconnect** removes the key from that file.
 - With **Keep contents** on (it is off by default), the **Requests** page keeps the latest requests' prompts, files, and answers in memory until you switch it off, clear the list, or quit Model Bridge. They are never written to disk, and header values that carry keys are hidden.
+- With a model chosen under **Describe images with**, images sent to a model that cannot read them also go to the chosen model's provider. Descriptions are kept in memory only.
 - **Copy report** on the **Setup check** page replaces provider keys and the gateway key with `[redacted]`, and your home folder with `~`. The report still names your providers and models and quotes the latest error messages, so read it before you post it.
 - Usage totals are saved unencrypted in `usage.json` in the app's data folder. They hold dates, provider and model names, counts, and estimated cost, never prompts or answers. **Clear history** on the **Usage** page empties the file.
 - With **Check for a new version automatically** on (the default), Model Bridge asks GitHub's API for the latest release when it opens and once a day. The request carries no version, identifier, or data about your providers and usage; GitHub sees your IP address, as with any request. Nothing is downloaded or installed, and the link in the notice only ever opens this project's release pages. Turn the check off in **Settings**.

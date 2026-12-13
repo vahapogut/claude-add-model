@@ -29,6 +29,8 @@ export interface SetupInput {
   claudeCodeModels: ClaudeCodeModels;
   claudeCodeSettingsPath: string;
   claudeCode: ClaudeCodeConnection;
+  /** Alias of the model chosen to describe images for models that cannot read them. */
+  imageModel?: string | undefined;
   /** Newest first, as the Requests page lists them. */
   logs: readonly RequestLogEntry[];
 }
@@ -93,7 +95,7 @@ function usableAliases(providers: readonly ProviderState[]): Set<string> {
 }
 const usable = (provider: ProviderState) => provider.enabled && (provider.key === "not-needed" || provider.key === "saved");
 
-function providerChecks({ providers }: SetupInput): SetupCheck[] {
+function providerChecks({ providers, imageModel }: SetupInput): SetupCheck[] {
   const group = "Providers and models" as const;
   const aliases = usableAliases(providers);
   const offering = providers.filter((provider) => usable(provider) && provider.models.some((model) => model.enabled));
@@ -117,6 +119,16 @@ function providerChecks({ providers }: SetupInput): SetupCheck[] {
           detail: `${fallback} is missing, switched off, or its provider cannot be used, so it is skipped when ${alias} fails.`, action: "models" });
       }
     }
+  }
+  // Only models a client can use and that cannot read images need a model to describe images for them.
+  const usableModels = providers.filter(usable).flatMap((provider) => provider.models.filter((model) => model.enabled));
+  const blind = listNames(usableModels.filter((model) => model.readsImages === false).map((model) => model.desktopModelId));
+  if (blind) {
+    const chosen = usableModels.find((model) => model.desktopModelId === imageModel);
+    const where = "under Describe images with on the Models page.";
+    if (!imageModel) checks.push({ id: "image-model", group, level: "info", title: `Images sent to ${blind} are left out`, detail: `${blind} cannot read images, and no model is chosen to describe them. Choose one ${where}`, action: "models" });
+    else if (!chosen || chosen.readsImages === false) checks.push({ id: "image-model", group, level: "warn", title: `${imageModel} cannot describe images`,
+      detail: `${imageModel} ${chosen ? "cannot read images itself" : "is missing, switched off, or its provider cannot be used"}, so images sent to ${blind} are left out. Choose another model ${where}`, action: "models" });
   }
   return checks;
 }

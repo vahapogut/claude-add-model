@@ -175,7 +175,10 @@ function renderStatus() {
 function requestRow(entry, full) {
   const tone = entry.status === 499 ? "muted" : failed(entry) ? "red" : "green";
   const notes = [];
+  if (entry.describedFor) notes.push(`Describes an image for ${entry.describedFor}`);
   if (entry.fallbackFrom) notes.push(`Answered in place of ${entry.fallbackFrom}`);
+  if (entry.imagesDescribed) notes.push(`${plural(entry.imagesDescribed, "image")} described`);
+  if (entry.imagesLeftOut) notes.push(`${plural(entry.imagesLeftOut, "image")} left out`);
   if (entry.attempts > 1) notes.push(`${entry.attempts} attempts`);
   if (entry.error) notes.push(entry.error);
   return h("tr", {},
@@ -236,6 +239,7 @@ function modelRow(profile, model) {
         h("b", { text: model.displayName || alias }), h("code", { text: alias }),
         model.enabled ? null : tag("Disabled", "muted"),
         model.supports1m ? tag("1M context", "blue") : null,
+        model.readsImages === false ? tag("No images", "muted") : null,
         model.maxEffort ? tag(`effort up to ${model.maxEffort}`, "yellow") : null,
         model.maxOutputTokens ? tag(`output up to ${formatNumber(model.maxOutputTokens)}`, "yellow") : null,
         model.contextWindow ? tag(`${formatNumber(model.contextWindow)}-token window`, "blue") : null,
@@ -250,7 +254,25 @@ function modelRow(profile, model) {
       button("Delete", guard(() => deleteModel(profile, alias)), { action: "delete", danger: true })));
 }
 
+/** Offers the models clients can use that read images, keeping a saved choice that is no longer one of them. */
+function renderImageModel() {
+  const alias = state.settings.imageModel || "";
+  const offered = listedModels().filter(({ model }) => model.readsImages !== false);
+  const options = [h("option", { value: "", text: "Not set" }), ...offered.map(({ model }) => h("option", { value: model.desktopModelId, text: model.displayName ? `${model.displayName} (${model.desktopModelId})` : model.desktopModelId }))];
+  if (alias && !offered.some(({ model }) => model.desktopModelId === alias)) options.push(h("option", { value: alias, text: `${alias} (cannot be used)` }));
+  $("image-model").replaceChildren(...options);
+  $("image-model").value = alias;
+}
+async function saveImageModel() {
+  const alias = $("image-model").value;
+  try {
+    state.settings = await api.setImageModel(alias);
+    notify(alias ? `${alias} describes images for your models that cannot read them.` : "No model describes images: they are left out with a note.");
+  } finally { renderImageModel(); }
+}
+
 function renderModels() {
+  renderImageModel();
   const host = $("model-groups"); host.replaceChildren();
   if (!state.profiles.length) {
     host.append(h("div", { class: "empty-state" }, h("p", { text: "No providers yet" }), h("span", { class: "sub", text: "Add a provider, then add or fetch its models." }), button("Add provider", () => openProviderModal(), { primary: true })));
@@ -509,6 +531,7 @@ function openModelModal({ profileId, alias, fetch } = {}) {
   $("m-upstream").value = model?.upstreamModelId ?? ""; $("m-name").value = model?.displayName ?? ""; $("m-alias").value = model?.desktopModelId ?? "";
   $("m-behavior").value = model?.behavesAs ?? DEFAULT_BEHAVIOR; $("m-effort").value = model?.maxEffort ?? "";
   $("m-fallbacks").value = (model?.fallbacks ?? []).join(", "); $("m-1m").checked = model?.supports1m === true; $("m-enabled").checked = model ? model.enabled : true;
+  $("m-images").checked = model?.readsImages !== false;
   $("m-price-in").value = model?.inputPrice ?? ""; $("m-price-out").value = model?.outputPrice ?? ""; $("m-price-cached").value = model?.cachedInputPrice ?? "";
   $("m-max-output").value = model?.maxOutputTokens ?? ""; $("m-context").value = model?.contextWindow ?? "";
   $("m-fetch").classList.toggle("hidden", Boolean(model)); $("m-picker").classList.add("hidden"); fetched = []; picked.clear(); setModelResult(null);
@@ -525,7 +548,7 @@ async function saveModel() {
     behavesAs: $("m-behavior").value.trim() || DEFAULT_BEHAVIOR, maxEffort: $("m-effort").value, supports1m: $("m-1m").checked, enabled: $("m-enabled").checked,
     fallbacks: $("m-fallbacks").value.split(",").map((alias) => alias.trim()).filter(Boolean),
     inputPrice: $("m-price-in").value, outputPrice: $("m-price-out").value, cachedInputPrice: $("m-price-cached").value,
-    maxOutputTokens: $("m-max-output").value, contextWindow: $("m-context").value
+    maxOutputTokens: $("m-max-output").value, contextWindow: $("m-context").value, readsImages: $("m-images").checked
   };
   if (!previous && profile.models.length >= MAX_MODELS) throw new Error(`A provider holds at most ${MAX_MODELS} models.`);
   await saveProfileWith(profile, { models: previous ? profile.models.map((item) => item.desktopModelId === previous ? model : item) : [...profile.models, model] });
@@ -686,6 +709,7 @@ $("open-docs").addEventListener("click", () => api.openDocs());
 $("configure-claude-code").addEventListener("click", guard(configureClaudeCode));
 $("disconnect-claude-code").addEventListener("click", guard(disconnectClaudeCode));
 for (const input of [...document.querySelectorAll("[data-job]"), $("cc-all-subagents")]) input.addEventListener("change", guard(saveJobs));
+$("image-model").addEventListener("change", guard(saveImageModel));
 $("open-claude-code-docs").addEventListener("click", () => api.openClaudeCodeDocs());
 $("check-refresh").addEventListener("click", guard(runSetupCheck));
 $("check-copy").addEventListener("click", guard(copySetupReport));

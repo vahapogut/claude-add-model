@@ -4,7 +4,7 @@ import { randomBytes } from "node:crypto";
 import { basename, isAbsolute, join } from "node:path";
 import { APP_VERSION, DEFAULT_SETTINGS, type AppSettings, type ClaudeCodeModels, type RequestLogEntry, type ResolvedProfile } from "../config";
 import { desktopGatewayModelId, discoverProviderModels, listCandidates, probeRoute, startGateway, type GatewayHandle } from "../gateway";
-import { deleteProfile, getProfileWithSecret, importProviders, publicProfile, readSettings, readStore, resolveEnabledProfiles, saveProfile, setProfileEnabled, writeClaudeCodeModels, writeSettings } from "./store";
+import { deleteProfile, getProfileWithSecret, importProviders, publicProfile, readSettings, readStore, resolveEnabledProfiles, saveProfile, setProfileEnabled, writeClaudeCodeModels, writeImageModel, writeSettings } from "./store";
 import { secureStorageAvailable, secureStorageUnavailableMessage } from "./secure-storage";
 import { PROVIDERS } from "../providers";
 import { claudeCodeStatus, connectClaudeCode, disconnectClaudeCode, parseClaudeCodeModels, readClaudeCodeConnection, type ClaudeCodeTarget } from "../claude-code";
@@ -13,6 +13,7 @@ import { RELEASES_PAGE, UpdateChecker } from "../update";
 import { buildProviderList, readProviderList } from "../provider-list";
 import { InspectorStore, type RequestDetail } from "../inspector";
 import { redactChecks, runSetupCheck, setupReport, type ProviderState, type SetupInput } from "../setup-check";
+import { chooseImageModel } from "../images";
 
 const GATEWAY_PORT = 4317;
 const MAX_LOG_ENTRIES = 300;
@@ -200,7 +201,7 @@ async function startGatewayNow(): Promise<void> {
   if (gateway) return;
   try {
     activeProfiles = await resolveEnabledProfiles();
-    gateway = await startGateway({ port: GATEWAY_PORT, gatewayToken: await getLocalGatewayState(), profiles: () => activeProfiles, inspect: () => settings.inspectRequests, onLog: pushLog });
+    gateway = await startGateway({ port: GATEWAY_PORT, gatewayToken: await getLocalGatewayState(), profiles: () => activeProfiles, inspect: () => settings.inspectRequests, imageModel: () => settings.imageModel, onLog: pushLog });
     gatewayError = "";
   } catch (error) {
     gatewayError = isErrno(error, "EADDRINUSE") ? `Port ${GATEWAY_PORT} is already in use by another program.` : messageOf(error);
@@ -423,6 +424,13 @@ function registerIpc(): void {
     return { settings, written: connected };
   });
 
+  ipcMain.handle("images:model", async (event, alias: unknown) => {
+    assertTrusted(event);
+    const routes = (await readStore()).profiles.flatMap((profile) => profile.models);
+    settings = await writeImageModel(settings, chooseImageModel(alias, routes));
+    return settings;
+  });
+
   ipcMain.handle("setup:check", async (event) => { assertTrusted(event); return checkSetup(); });
 
   ipcMain.handle("log:list", (event) => { assertTrusted(event); return logs; });
@@ -511,6 +519,7 @@ async function checkSetup() {
     claudeCodeModels: settings.claudeCodeModels,
     claudeCodeSettingsPath: target.settingsPath,
     claudeCode: await readClaudeCodeConnection(target, token),
+    imageModel: settings.imageModel,
     logs
   };
   const result = runSetupCheck(input);

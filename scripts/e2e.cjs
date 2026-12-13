@@ -654,6 +654,99 @@ async function run() {
       if (await text("#status-text") !== "Running") { await click("#toggle-gateway"); await until("document.getElementById('status-text').textContent === 'Running'", "the gateway to start again"); }
     }
   });
+
+  // ---------- images for models that cannot read them ----------
+  const imageRequest = async (alias) => (await fetch(`http://127.0.0.1:${GATEWAY}/v1/messages`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "anthropic-version": "2023-06-01" },
+    body: JSON.stringify({ model: alias, max_tokens: 512, messages: [{ role: "user", content: [{ type: "image", source: { type: "base64", media_type: "image/png", data: "iVBORw0KGgo=" } }, { type: "text", text: "What does this screenshot say?" }] }] }) })).status;
+  const savedModel = async (alias) => (await savedProfiles()).flatMap((profile) => profile.models).find((item) => item.desktopModelId === alias);
+  const imageModel = async () => (await page("return window.modelBridge.getState();")).settings.imageModel;
+  const describeWith = async (alias) => { await page(`const select = document.getElementById('image-model'); select.value = ${JSON.stringify(alias)}; select.dispatchEvent(new Event('change'));`); for (let i = 0; i < 40 && (await imageModel() ?? "") !== alias; i++) await wait(100); };
+  const setReadsImages = async (alias, on) => {
+    await tab("models"); await click(`.mm-row[data-alias="${alias}"] [data-action=edit]`);
+    await page(`document.getElementById('m-images').checked = ${on};`); await click("#m-save");
+    await until("document.getElementById('model-modal').classList.contains('hidden')", "the model window to close");
+  };
+  await check("a model can be marked as one that cannot read images", async () => {
+    await tab("models"); await click('.mm-row[data-alias="deepseek-r1"] [data-action=edit]');
+    assert.equal(await page("return document.getElementById('m-images').checked;"), true, "a model reads images unless it is switched off");
+    await click("[data-close]");
+    await setReadsImages("deepseek-r1", false);
+    assert.equal((await savedModel("deepseek-r1")).readsImages, false);
+    assert.match(await text('.mm-row[data-alias="deepseek-r1"] .mm-name'), /No images/);
+    assert.doesNotMatch(await text('.mm-row[data-alias="qwen3-coder"] .mm-name'), /No images/);
+  });
+  await check("Describe images with offers only your models that read images, and saves the choice", async () => {
+    await click('.mm-row[data-alias="llava"] [data-action=toggle]');
+    await until(`document.querySelector('.mm-row[data-alias="llava"] [data-action=toggle]').textContent === 'Disable'`, "llava to be switched on");
+    const options = await page("return [...document.getElementById('image-model').options].map((option) => [option.value, option.textContent]);");
+    assert.deepEqual(options[0], ["", "Not set"]);
+    const offered = options.map(([value]) => value);
+    assert.ok(offered.includes("llava") && offered.includes("qwen3-coder"), offered.join(", "));
+    assert.equal(offered.includes("deepseek-r1"), false, "a model that cannot read images cannot describe them");
+    assert.equal(offered.includes("kimi-k2"), false, "a model of a provider without its key is not offered");
+    await describeWith("llava");
+    assert.equal(await imageModel(), "llava");
+    await assert.rejects(page("return window.modelBridge.setImageModel('deepseek-r1');"), /deepseek-r1 cannot read images, so it cannot describe them\./);
+    await assert.rejects(page("return window.modelBridge.setImageModel('claude-opus-5-5');"), /"claude-opus-5-5" is not one of your models\./);
+    assert.equal(await imageModel(), "llava");
+    await shot("describe-images");
+  });
+  await check("an image sent to a model that cannot read images is described by the chosen model, and both requests are listed", async () => {
+    const from = received.length;
+    assert.equal(await imageRequest("deepseek-r1"), 200);
+    const calls = received.slice(from);
+    assert.deepEqual(calls.map((body) => body.model), ["llava:13b", "deepseek-r1:32b"]);
+    assert.equal(calls[0].messages[0].content[0].image_url.url, "data:image/png;base64,iVBORw0KGgo=");
+    const sent = JSON.stringify(calls[1].messages);
+    assert.ok(sent.includes("[Image described by llava, because deepseek-r1 cannot read images: ready]") && !sent.includes("image_url"), sent);
+    await tab("requests");
+    const rows = await page("return [...document.querySelectorAll('#log-body tr')].slice(0, 2).map((row) => row.textContent);");
+    assert.match(rows[0], /deepseek-r1.*1 image described/);
+    assert.match(rows[1], /llava.*Describes an image for deepseek-r1/);
+    // The same image is described once.
+    const again = received.length;
+    assert.equal(await imageRequest("deepseek-r1"), 200);
+    assert.deepEqual(received.slice(again).map((body) => body.model), ["deepseek-r1:32b"]);
+    // With a model that describes images, the setup check has nothing to say about them.
+    await tab("check");
+    await until("document.getElementById('check-groups').dataset.checked === 'yes'", "the setup check to run");
+    assert.equal(await page(`return Boolean(${checkRow("image-model")});`), false);
+  });
+  await check("with no model chosen, the image is replaced by a note, and the setup check says so", async () => {
+    await tab("models");
+    await describeWith("");
+    assert.equal(await imageModel(), undefined);
+    const from = received.length;
+    assert.equal(await imageRequest("deepseek-r1"), 200);
+    assert.deepEqual(received.slice(from).map((body) => body.model), ["deepseek-r1:32b"]);
+    assert.ok(JSON.stringify(received[received.length - 1].messages).includes("[Image left out: deepseek-r1 cannot read images, and no model is chosen to describe images on Model Bridge's Models page.]"));
+    await tab("requests");
+    assert.match(await page("return document.querySelector('#log-body tr').textContent;"), /1 image left out/);
+    await tab("check");
+    await until("document.getElementById('check-groups').dataset.checked === 'yes'", "the setup check to run");
+    assert.deepEqual([await page(`return ${checkRow("image-model")}.dataset.level;`), await rowText("image-model", "title")], ["info", "Images sent to deepseek-r1 are left out"]);
+  });
+  await check("Reads images switched back on is saved as the default", async () => {
+    try {
+      // Each window shows its model's own choice, not the last one the box held.
+      await tab("models");
+      for (const [alias, reads] of [["qwen3-coder", true], ["deepseek-r1", false], ["qwen3-coder", true]]) {
+        await click(`.mm-row[data-alias="${alias}"] [data-action=edit]`);
+        assert.equal(await page("return document.getElementById('m-images').checked;"), reads, `the window for ${alias}`);
+        await click("[data-close]");
+      }
+      await setReadsImages("deepseek-r1", true);
+      assert.equal("readsImages" in await savedModel("deepseek-r1"), false);
+      assert.doesNotMatch(await text('.mm-row[data-alias="deepseek-r1"] .mm-name'), /No images/);
+    } finally {
+      // Later steps count the models clients can use, so llava is switched off again.
+      await tab("models");
+      if ((await savedModel("llava")).enabled) {
+        await click('.mm-row[data-alias="llava"] [data-action=toggle]');
+        await until(`document.querySelector('.mm-row[data-alias="llava"] [data-action=toggle]').textContent === 'Enable'`, "llava to be switched off");
+      }
+    }
+  });
   await check("an imported provider can be changed before it has a key, and its models are listed once the key is saved", async () => {
     await tab("models");
     assert.match(await page(`return ${group("OpenRouter")}.querySelector('.mm-group-title').textContent;`), /API key missing$/);

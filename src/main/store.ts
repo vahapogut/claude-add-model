@@ -130,7 +130,8 @@ export async function readSettings(): Promise<AppSettings> {
     const parsed: unknown = JSON.parse(await readFile(settingsPath(), "utf8"));
     let claudeCodeModels: ClaudeCodeModels = {};
     try { claudeCodeModels = parseClaudeCodeModels(isRecord(parsed) ? parsed.claudeCodeModels : undefined); } catch { /* an unreadable choice is left out */ }
-    return { ...mergeSettings(DEFAULT_SETTINGS, parsed), claudeCodeModels };
+    const imageModel = isRecord(parsed) && typeof parsed.imageModel === "string" ? parsed.imageModel.trim() : "";
+    return { ...mergeSettings(DEFAULT_SETTINGS, parsed), claudeCodeModels, ...(imageModel ? { imageModel } : {}) };
   } catch { return { ...DEFAULT_SETTINGS }; }
 }
 
@@ -147,7 +148,15 @@ export async function writeClaudeCodeModels(current: AppSettings, claudeCodeMode
   return next;
 }
 
-type Switch = { [K in keyof AppSettings]: AppSettings[K] extends boolean ? K : never }[keyof AppSettings];
+/** Saves the model that describes images, already checked by `chooseImageModel`; undefined clears it. */
+export async function writeImageModel(current: AppSettings, imageModel: string | undefined): Promise<AppSettings> {
+  const { imageModel: _, ...rest } = current;
+  const next: AppSettings = imageModel ? { ...rest, imageModel } : rest;
+  await writeJson(settingsPath(), next);
+  return next;
+}
+
+type Switch = { [K in keyof AppSettings]-?: AppSettings[K] extends boolean ? K : never }[keyof AppSettings];
 
 function mergeSettings(base: AppSettings, patch: unknown): AppSettings {
   const next = { ...base };

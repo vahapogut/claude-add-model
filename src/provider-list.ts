@@ -150,7 +150,9 @@ export function parseModels(value: unknown): ModelRoute[] {
       ...(displayName ? { displayName } : {}), ...(item.supports1m === true ? { supports1m: true } : {}),
       ...(maxEffort ? { maxEffort } : {}), ...(fallbacks.length ? { fallbacks } : {}),
       ...(inputPrice !== undefined ? { inputPrice } : {}), ...(outputPrice !== undefined ? { outputPrice } : {}), ...(cachedInputPrice !== undefined ? { cachedInputPrice } : {}),
-      ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}), ...(contextWindow !== undefined ? { contextWindow } : {})
+      ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}), ...(contextWindow !== undefined ? { contextWindow } : {}),
+      // A model reads images unless it is switched off.
+      ...(item.readsImages === false ? { readsImages: false as const } : {})
     };
   });
 }

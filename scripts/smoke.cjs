@@ -32,6 +32,9 @@ const upstream = http.createServer((req, res) => {
       if (body.model === "flaky" && hits <= 2) return json(503, { error: { message: "busy" } });
       if (body.model === "no-usage-opt" && body.stream_options) return json(400, { error: { message: "Unrecognized request argument supplied: stream_options" } });
       if (body.model === "leaky") return json(401, { error: { message: `Invalid key: ${req.headers.authorization}` } });
+      // Describes the image it was sent, naming the last characters of its data so each image's description can be told apart.
+      if (body.model === "eye") return json(200, { id: "c2", choices: [{ message: { content: `A terminal that reads: npm ERR! missing script (${String(body.messages?.[0]?.content?.[0]?.image_url?.url ?? "").slice(-4)})` }, finish_reason: "stop" }], usage: { prompt_tokens: 600, completion_tokens: 40 } });
+      if (body.model === "eye-empty") return json(200, { id: "c3", choices: [{ message: { content: "" }, finish_reason: "stop" }], usage: { prompt_tokens: 600, completion_tokens: 0 } });
       if (!body.stream) return json(200, { id: "c1", choices: [{ message: { content: "merhaba" }, finish_reason: "stop" }], usage: { prompt_tokens: 111, completion_tokens: 3, prompt_tokens_details: { cached_tokens: 100 } } });
       return sse([
         data({ choices: [{ delta: { reasoning_content: "thinking it over" } }] }),
@@ -107,7 +110,8 @@ const lastSeen = () => seen[seen.length - 1];
   const logs = [];
   const details = new Map();
   let inspecting = false;
-  const gateway = await startGateway({ port: GW, gatewayToken: TOKEN, profiles: () => profiles, inspect: () => inspecting, onLog: (entry, detail) => { logs.push(entry); if (detail) details.set(entry.id, detail); } });
+  let imageModel;
+  const gateway = await startGateway({ port: GW, gatewayToken: TOKEN, profiles: () => profiles, inspect: () => inspecting, imageModel: () => imageModel, onLog: (entry, detail) => { logs.push(entry); if (detail) details.set(entry.id, detail); } });
 
   await check("rejects a wrong gateway key and accepts x-api-key", async () => {
     assert.equal((await call("/v1/models", null, { authorization: "Bearer nope" })).status, 401);
@@ -352,6 +356,161 @@ const lastSeen = () => seen[seen.length - 1];
     assert.ok(await estimate(text) >= base + 990, "text that a tool call names data is still counted");
   });
   profiles.splice(profiles.indexOf(limited[0]), limited.length);
+
+  // ---------- images for models that cannot read them ----------
+  const vision = [
+    { secret: "sk-up", profile: { id: "p8", providerId: "custom", label: "Vision", apiFormat: "openai", auth: "bearer", enabled: true, maxRetries: 0, upstreamBaseUrl: `http://127.0.0.1:${UP}/oa/v1`,
+        models: [route("blind", "plain", { readsImages: false }), route("blind-down", "down", { readsImages: false, fallbacks: ["oa-plain"] }), route("eye", "eye"), route("eye-down", "down"), route("eye-empty", "eye-empty"), route("eye-off", "eye", { enabled: false }), route("blind-eye", "eye", { readsImages: false })] } },
+    { secret: "a-key", profile: { id: "p9", providerId: "anthropic", label: "Vision native", apiFormat: "anthropic", auth: "x-api-key", enabled: true, maxRetries: 0, upstreamBaseUrl: `http://127.0.0.1:${UP}/an`, models: [route("blind-an", "claude-x", { readsImages: false })] } }
+  ];
+  profiles.push(...vision);
+  // The fixture's tool result holds a PNG ending in AAAA; this adds a JPEG ending in BBBB in a later user message.
+  const pictured = (alias, stream = false) => {
+    const body = request(alias, stream);
+    body.messages.push({ role: "assistant", content: "ok" }, { role: "user", content: [{ type: "image", source: { type: "base64", media_type: "image/jpeg", data: "BBBB" } }, { type: "text", text: "and this one?" }] });
+    return body;
+  };
+  const modelsCalled = (from) => seen.slice(from).map((item) => item.body.model);
+  const messagesSent = () => JSON.stringify(lastSeen().body.messages);
+
+  await check("images: for a model that cannot read images, each image is described by the chosen model, and the description is sent in its place", async () => {
+    imageModel = "eye";
+    const from = seen.length; const logged = logs.length;
+    assert.equal((await call("/v1/messages", pictured("blind"))).status, 200);
+    assert.deepEqual(modelsCalled(from), ["eye", "eye", "plain"]);
+    // Each image goes to the describing model on its own, with the instruction.
+    const [first, second] = seen.slice(from);
+    assert.deepEqual(first.body.messages[0].content.map((part) => part.type), ["image_url", "text"]);
+    assert.equal(first.body.messages[0].content[0].image_url.url, "data:image/png;base64,AAAA");
+    assert.match(first.body.messages[0].content[1].text, /^Describe this image /);
+    assert.equal(second.body.messages[0].content[0].image_url.url, "data:image/jpeg;base64,BBBB");
+    const sent = messagesSent();
+    assert.equal(sent.includes("image_url"), false);
+    assert.ok(sent.includes("[Image described by eye, because blind cannot read images: A terminal that reads: npm ERR! missing script (AAAA)]"), sent);
+    assert.ok(sent.includes("[Image described by eye, because blind cannot read images: A terminal that reads: npm ERR! missing script (BBBB)]"), sent);
+    // Each description is listed as a request of its own, so its tokens and cost show in Requests and Usage.
+    const entries = logs.slice(logged);
+    assert.deepEqual(entries.map((entry) => [entry.model, entry.provider, entry.describedFor, entry.status, entry.imagesDescribed]), [["eye", "Vision", "blind", 200, undefined], ["eye", "Vision", "blind", 200, undefined], ["blind", "Vision", undefined, 200, 2]]);
+    assert.deepEqual([entries[0].inputTokens, entries[0].outputTokens, entries[0].stream, entries[0].upstreamModel], [600, 40, false, "eye"]);
+  });
+  await check("images: an image already described is not sent again, in a later request or twice in the same one", async () => {
+    const from = seen.length; const logged = logs.length;
+    const { status, events } = await call("/v1/messages", pictured("blind", true));
+    assert.equal(status, 200);
+    assert.deepEqual(modelsCalled(from), ["plain"]);
+    assert.ok(messagesSent().includes("missing script (AAAA)]"));
+    // The first token estimate a stream gives counts the descriptions that were sent, not the images.
+    const { estimateInputTokens } = require(path.join(__dirname, "..", "dist", "translate.js"));
+    const { replaceImages, describedText } = require(path.join(__dirname, "..", "dist", "images.js"));
+    const described = await replaceImages(pictured("blind", true), async (source) => describedText("eye", "blind", `A terminal that reads: npm ERR! missing script (${source.data})`));
+    assert.equal(events[0].message.usage.input_tokens, estimateInputTokens(described));
+    assert.deepEqual(logs.slice(logged).map((entry) => [entry.model, entry.imagesDescribed]), [["blind", 2]]);
+    const twice = pictured("blind");
+    const gif = { type: "image", source: { type: "base64", media_type: "image/gif", data: "CCCC" } };
+    twice.messages[4].content.unshift(gif, structuredClone(gif));
+    const start = seen.length;
+    await call("/v1/messages", twice);
+    assert.deepEqual(modelsCalled(start), ["eye", "plain"]);
+    assert.equal(logs[logs.length - 1].imagesDescribed, 4);
+  });
+  await check("images: without a model chosen to describe them, each image is replaced by a note", async () => {
+    imageModel = undefined;
+    const from = seen.length;
+    await call("/v1/messages", pictured("blind"));
+    assert.deepEqual(modelsCalled(from), ["plain"]);
+    const sent = messagesSent();
+    assert.equal(sent.includes("image_url"), false);
+    assert.ok(sent.includes("[Image left out: blind cannot read images, and no model is chosen to describe images on Model Bridge's Models page.]"), sent);
+    const entry = logs[logs.length - 1];
+    assert.deepEqual([entry.imagesLeftOut, "imagesDescribed" in entry], [2, false]);
+  });
+  await check("images: when the chosen model cannot describe an image, a note says why, and the request still goes ahead", async () => {
+    const note = async (chosen) => {
+      imageModel = chosen;
+      const logged = logs.length;
+      const { status } = await call("/v1/messages", pictured("blind"));
+      return { status, sent: messagesSent(), entries: logs.slice(logged) };
+    };
+    const failed = await note("eye-down");
+    assert.equal(failed.status, 200);
+    assert.ok(failed.sent.includes("[Image left out: blind cannot read images, and eye-down could not describe it (HTTP 500).]"), failed.sent);
+    assert.deepEqual(failed.entries.map((entry) => [entry.model, entry.describedFor, entry.status, entry.imagesLeftOut]), [["eye-down", "blind", 500, undefined], ["eye-down", "blind", 500, undefined], ["blind", undefined, 200, 2]]);
+    // A failure is not kept, so the next request asks again.
+    const asked = counters.down;
+    await note("eye-down");
+    assert.equal(counters.down, asked + 2);
+    // A description is kept for the model that wrote it: another model is asked again.
+    assert.ok((await note("eye-empty")).sent.includes("[Image left out: blind cannot read images, and eye-empty answered without a description.]"));
+    for (const chosen of ["gone", "eye-off", "blind-eye"]) {
+      const { sent, entries } = await note(chosen);
+      assert.ok(sent.includes(`[Image left out: blind cannot read images, and ${chosen}, the model chosen to describe images, cannot be used.]`), `${chosen}: ${sent}`);
+      assert.deepEqual(entries.map((entry) => entry.model), ["blind"], chosen);
+    }
+  });
+  await check("images: each model in the chain gets what it can read, and an Anthropic-format model gets the description too", async () => {
+    imageModel = "eye";
+    const from = seen.length;
+    assert.equal((await call("/v1/messages", pictured("blind-down"))).status, 200);
+    const [refused, answered] = seen.slice(from);
+    assert.deepEqual(modelsCalled(from), ["down", "plain"]);
+    assert.equal(JSON.stringify(refused.body.messages).includes("image_url"), false);
+    assert.ok(JSON.stringify(answered.body.messages).includes("image_url"), "the fallback reads images, so it gets them as they are");
+    const entry = logs[logs.length - 1];
+    assert.deepEqual([entry.model, entry.fallbackFrom, "imagesDescribed" in entry], ["oa-plain", "blind-down", false]);
+    await call("/v1/messages", pictured("blind-an", true));
+    const native = messagesSent();
+    assert.equal(lastSeen().body.model, "claude-x");
+    assert.equal(native.includes('"type":"image"'), false);
+    assert.ok(native.includes("[Image described by eye, because blind-an cannot read images: A terminal that reads: npm ERR! missing script (BBBB)]"), native);
+  });
+  await check("images: an image only a tool result holds, as when Claude Code reads a picture, is described too", async () => {
+    const read = request("blind", false);
+    const from = seen.length;
+    assert.equal((await call("/v1/messages", read)).status, 200);
+    assert.deepEqual(modelsCalled(from), ["plain"]);
+    const sent = messagesSent();
+    assert.equal(sent.includes("image_url"), false);
+    assert.ok(sent.includes("[Image described by eye, because blind cannot read images: A terminal that reads: npm ERR! missing script (AAAA)]"), sent);
+    assert.equal(logs[logs.length - 1].imagesDescribed, 1);
+  });
+  await check("images: a request without images is sent as it is", async () => {
+    const plain = request("blind", false);
+    plain.messages[2].content[0].content.pop();
+    const from = seen.length;
+    await call("/v1/messages", plain);
+    assert.deepEqual(modelsCalled(from), ["plain"]);
+    assert.deepEqual([lastSeen().body.messages[3].content, messagesSent().includes("[Image")], ["contents", false]);
+    assert.equal(["imagesDescribed", "imagesLeftOut"].some((key) => key in logs[logs.length - 1]), false);
+  });
+  await check("images: images in user messages and tool results become text, everything else is kept, and the request itself is not changed", async () => {
+    const images = require(path.join(__dirname, "..", "dist", "images.js"));
+    const body = pictured("blind");
+    body.messages[4].content[0].cache_control = { type: "ephemeral" };
+    body.messages.push({ role: "assistant", content: [{ type: "text", text: "noted" }] }, { role: "user", content: "plain text" });
+    const original = structuredClone(body);
+    const asked = [];
+    const replaced = await images.replaceImages(body, async (source) => { asked.push(source.data); return `<${source.data}>`; });
+    assert.deepEqual(body, original, "the request the client sent is not changed");
+    assert.deepEqual(asked, ["AAAA", "BBBB"]);
+    assert.deepEqual(replaced.messages[2].content[0].content, [{ type: "text", text: "contents" }, { type: "text", text: "<AAAA>" }]);
+    assert.deepEqual(replaced.messages[4].content, [{ type: "text", text: "<BBBB>", cache_control: { type: "ephemeral" } }, { type: "text", text: "and this one?" }]);
+    assert.deepEqual([replaced.messages.slice(0, 2), replaced.messages.slice(5)], [body.messages.slice(0, 2), body.messages.slice(5)]);
+    assert.deepEqual({ ...replaced, messages: [] }, { ...body, messages: [] });
+    assert.deepEqual([images.hasImages(body), images.hasImages(replaced), images.hasImages({ messages: "x" }), images.hasImages({})], [true, false, false, false]);
+    const cache = new images.DescriptionCache(2);
+    cache.set("a", "1"); cache.set("b", "2"); cache.get("a"); cache.set("c", "3");
+    assert.deepEqual([cache.get("a"), cache.get("b"), cache.get("c")], ["1", undefined, "3"], "past its size, the description used longest ago is dropped");
+  });
+  await check("images: the model chosen to describe images must be one of yours, and must read images", () => {
+    const { chooseImageModel } = require(path.join(__dirname, "..", "dist", "images.js"));
+    const routes = [route("eye", "e"), route("blind", "b", { readsImages: false })];
+    assert.deepEqual([chooseImageModel(" eye ", routes), chooseImageModel("", routes), chooseImageModel(null, routes)], ["eye", undefined, undefined]);
+    assert.throws(() => chooseImageModel("gone", routes), /^Error: "gone" is not one of your models\.$/);
+    assert.throws(() => chooseImageModel("blind", routes), /^Error: blind cannot read images, so it cannot describe them\.$/);
+    assert.throws(() => chooseImageModel(42, routes), /^Error: The model that describes images is invalid\.$/);
+  });
+  profiles.splice(profiles.indexOf(vision[0]), vision.length);
+  imageModel = undefined;
 
   // ---------- usage and cost on each logged request ----------
   await check("usage: a request logs cached tokens and an estimated cost from the model's prices", async () => {
@@ -726,6 +885,29 @@ const lastSeen = () => seen[seen.length - 1];
     const models = checkOf(result, "models");
     assert.deepEqual([result.overall, models.level, models.title, models.action], ["not-ready", "fail", "No model can be used", "models"]);
   });
+  await check("setup check: models that cannot read images are noted while no model describes images, and a chosen model that cannot is a problem", () => {
+    const providers = [
+      { id: "a", label: "Ollama", enabled: true, key: "not-needed", models: [model("qwen", { readsImages: false }), model("phi", { readsImages: false }), model("llava"), model("idle", { enabled: false })] },
+      { id: "b", label: "OpenRouter", enabled: true, key: "saved", models: [model("kimi")] },
+      { id: "c", label: "Off", enabled: false, key: "missing", models: [model("off-blind", { readsImages: false })] }
+    ];
+    const base = { providers, claudeCodeModels: {}, claudeCode: { state: "missing" } };
+    const unset = runCheck(base);
+    const note = checkOf(unset, "image-model");
+    assert.deepEqual([unset.overall, note.group, note.level, note.title, note.action], ["ready", "Providers and models", "info", "Images sent to qwen and phi are left out", "models"]);
+    assert.equal(note.detail, "qwen and phi cannot read images, and no model is chosen to describe them. Choose one under Describe images with on the Models page.");
+    assert.equal(checkOf(runCheck({ ...base, imageModel: "llava" }), "image-model"), undefined, "a usable model that reads images needs no note");
+    for (const chosen of ["idle", "gone", "qwen"]) {
+      const result = runCheck({ ...base, imageModel: chosen });
+      const item = checkOf(result, "image-model");
+      assert.deepEqual([result.overall, item.level, item.title, item.action], ["partly", "warn", `${chosen} cannot describe images`, "models"], chosen);
+    }
+    assert.equal(checkOf(runCheck({ ...base, imageModel: "gone" }), "image-model").detail, "gone is missing, switched off, or its provider cannot be used, so images sent to qwen and phi are left out. Choose another model under Describe images with on the Models page.");
+    assert.equal(checkOf(runCheck({ ...base, imageModel: "qwen" }), "image-model").detail, "qwen cannot read images itself, so images sent to qwen and phi are left out. Choose another model under Describe images with on the Models page.");
+    // While every usable model reads images, the choice does not matter and nothing is said.
+    assert.equal(checkOf(runCheck({ imageModel: "gone" }), "image-model"), undefined);
+    assert.equal(checkOf(runCheck(), "image-model"), undefined);
+  });
   await check("setup check: a fallback that cannot be used is named, and so is each one", () => {
     const providers = [
       { id: "a", label: "Ollama", enabled: true, key: "not-needed", models: [model("qwen", { fallbacks: ["phi", "kimi", "gone", "deep"] }), model("phi", { enabled: false }), model("deep"), model("idle", { enabled: false, fallbacks: ["gone"] })] },
@@ -991,6 +1173,13 @@ const lastSeen = () => seen[seen.length - 1];
     // "8" or "32" typed for 8K or 32K would cut every answer short, so it is refused.
     for (const maxOutputTokens of [8, 255, 1000001, 4096.5, "lots"]) assert.throws(() => parsed({ maxOutputTokens }), /^Error: Output token limit must be a whole number between 256 and 1000000\.$/);
     for (const contextWindow of [32, 1023, 10000001, 0.5, "big"]) assert.throws(() => parsed({ contextWindow }), /^Error: Context window must be a whole number between 1024 and 10000000\.$/);
+  });
+  await check("providers: a model that cannot read images is saved, exported and imported as such", () => {
+    const parsed = (extra) => lists().parseModels([listed("m", extra)])[0];
+    assert.deepEqual(parsed({ readsImages: false }), listed("m", { readsImages: false }));
+    assert.deepEqual([parsed({ readsImages: true }), parsed({ readsImages: "no" })], [listed("m"), listed("m")], "a model reads images unless it is switched off");
+    const { file } = exported([{ ...savedList[1], models: [listed("qwen", { readsImages: false }), listed("llava")] }]);
+    assert.deepEqual(readList(file)[0].models, [listed("qwen", { readsImages: false }), listed("llava")]);
   });
   await check("providers: a key or an odd id written into the file is not taken over", () => {
     const { file } = exported();

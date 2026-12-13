@@ -26,6 +26,8 @@ export interface ModelRoute {
   maxOutputTokens?: number;
   /** Tokens the model takes in one request, prompt and answer together. A prompt that leaves no room for an answer is refused before it is sent. */
   contextWindow?: number;
+  /** Saved only when the model cannot read images: each image it is sent is then described by the model chosen in the settings, or left out with a note. */
+  readsImages?: false;
 }
 
 export interface ProviderProfile {
@@ -78,6 +80,12 @@ export interface RequestLogEntry {
   hasDetail?: true;
   /** The request carried the header Model Bridge adds to Claude Code's settings, so it came from Claude Code CLI or IDE. */
   client?: "claude-code";
+  /** This request asked the model that describes images to describe one for the model with this alias. */
+  describedFor?: string;
+  /** Images replaced by a description, because the model that answered cannot read images. */
+  imagesDescribed?: number;
+  /** Images replaced by a note saying why there is no description. */
+  imagesLeftOut?: number;
 }
 
 export interface AppSettings {
@@ -92,6 +100,8 @@ export interface AppSettings {
   /** Keep the contents of the latest requests in memory for the Requests page. */
   inspectRequests: boolean;
   claudeCodeModels: ClaudeCodeModels;
+  /** Alias of the model that describes images for models that cannot read them. */
+  imageModel?: string;
 }
 
 /** Which of the user's models Claude Code uses for each job. Each value is a model's alias; a job left out is Claude Code's own choice. */

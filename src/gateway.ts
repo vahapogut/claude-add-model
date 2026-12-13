@@ -8,6 +8,7 @@ import { StreamAdapter, UpstreamStreamError, anthroError, array, asObj, emitComp
 import { requestCost } from "./usage";
 import { applyLimits } from "./limits";
 import { Trace, type RequestDetail, type TryTrace } from "./inspector";
+import { DESCRIBE_MAX_TOKENS, DESCRIBE_PROMPT, DescriptionCache, LEFT_OUT, describedText, hasImages, imageKey, leftOutText, replaceImages } from "./images";
 
 const MAX_BODY_BYTES = 64 * 1024 * 1024;
 const REQUEST_TIMEOUT_MS = 30 * 60 * 1000;
@@ -26,6 +27,8 @@ export interface GatewayOptions {
   profiles: () => ResolvedProfile[];
   /** Read at the start of each request: while it returns true, the request's contents are passed to onLog with its entry. */
   inspect?: () => boolean;
+  /** Read on every request: the alias of the model that describes images for models that cannot read them. */
+  imageModel?: () => string | undefined;
   onLog?: (entry: RequestLogEntry, detail?: RequestDetail) => void;
 }
 export interface GatewayHandle { close(): Promise<void>; }
@@ -34,6 +37,8 @@ export interface Candidate { resolved: ResolvedProfile; route: ModelRoute; }
 export interface ProbeResult { ok: boolean; status: number; durationMs: number; detail: string; }
 interface Outcome { response?: Response; status: number; errorBody: string; retryAfter: string | null; attempts: number; /** Why the gateway itself did not send the request to this model. */ refusal?: string; }
 interface Meter { inputTokens: number; outputTokens: number; cacheReadTokens?: number; cacheWriteTokens?: number; }
+interface ImageContext { all: Candidate[]; options: GatewayOptions; descriptions: DescriptionCache; incoming: IncomingHttpHeaders; signal: AbortSignal; client: Pick<RequestLogEntry, "client">; }
+interface Prepared { body: Obj; described: number; leftOut: number; }
 
 export async function discoverProviderModels(options: DiscoveryOptions): Promise<string[]> {
   const target = discoveryEndpoint(options);
@@ -72,8 +77,9 @@ export async function probeRoute(candidate: Candidate): Promise<ProbeResult> {
 }
 
 export function startGateway(options: GatewayOptions): Promise<GatewayHandle> {
+  const descriptions = new DescriptionCache();
   const server = createServer((request, response) => {
-    void handleRequest(request, response, options).catch(() => {
+    void handleRequest(request, response, options, descriptions).catch(() => {
       if (!response.headersSent) sendJson(response, 500, anthroError("api_error", "The local gateway could not process this request."));
       else if (!response.destroyed) response.destroy();
     });
@@ -107,7 +113,7 @@ function anthropicFamily(modelId: string): string | undefined {
   return /^claude-(sonnet|opus|haiku|fable|mythos)-/i.exec(modelId)?.[1]?.toLowerCase();
 }
 
-async function handleRequest(request: IncomingMessage, response: ServerResponse, options: GatewayOptions): Promise<void> {
+async function handleRequest(request: IncomingMessage, response: ServerResponse, options: GatewayOptions, descriptions: DescriptionCache): Promise<void> {
   const host = request.headers.host?.toLowerCase();
   if (!host || !(host === `127.0.0.1:${options.port}` || host === `localhost:${options.port}`)) {
     sendJson(response, 403, anthroError("authentication_error", "This gateway accepts loopback requests only."));
@@ -193,10 +199,14 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse,
   let used = primary; let attempts = 0;
   let outcome: Outcome = { status: 502, errorBody: "", retryAfter: null, attempts: 0 };
   let tried: TryTrace | undefined;
+  let prepared: Prepared = { body, described: 0, leftOut: 0 };
+  const images: ImageContext = { all, options, descriptions, incoming: request.headers, signal: clientAbort.signal, client };
   for (const candidate of chain) {
     used = candidate;
+    // Each model in the chain gets the images it can read, and a description or a note in place of those it cannot.
+    prepared = candidate.route.readsImages === false && hasImages(body) ? await describeImages(body, candidate, images) : { body, described: 0, leftOut: 0 };
     tried = trace?.startTry({ model: candidate.route.desktopModelId, upstreamModel: candidate.route.upstreamModelId, provider: candidate.resolved.profile.label, secret: candidate.resolved.secret });
-    outcome = await tryCandidate(candidate, body, streaming, request.headers, clientAbort.signal, tried);
+    outcome = await tryCandidate(candidate, prepared.body, streaming, request.headers, clientAbort.signal, tried);
     tried?.finish(outcome.status, outcome.attempts);
     attempts += outcome.attempts;
     if (outcome.response || clientAbort.signal.aborted) break;
@@ -208,7 +218,8 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse,
       id: randomUUID(), time: new Date().toISOString(), model: used.route.desktopModelId, provider: used.resolved.profile.label,
       upstreamModel: used.route.upstreamModelId, format: used.resolved.profile.apiFormat, stream: streaming, status, durationMs: Date.now() - started,
       ...tokens, ...(cost !== undefined ? { cost } : {}), attempts,
-      ...(used !== primary ? { fallbackFrom: primary.route.desktopModelId } : {}), ...(error ? { error } : {}), ...client
+      ...(used !== primary ? { fallbackFrom: primary.route.desktopModelId } : {}), ...(error ? { error } : {}), ...client,
+      ...(prepared.described ? { imagesDescribed: prepared.described } : {}), ...(prepared.leftOut ? { imagesLeftOut: prepared.leftOut } : {})
     }, trace?.detail());
   };
   if (clientAbort.signal.aborted) { log(499, undefined, "The client closed the request."); return; }
@@ -220,7 +231,7 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse,
     log(failure.status, undefined, failure.message);
     return;
   }
-  try { log(outcome.status, await deliver(used, outcome.response, body, streaming, response, trace, tried)); }
+  try { log(outcome.status, await deliver(used, outcome.response, prepared.body, streaming, response, trace, tried)); }
   catch (error) {
     if (clientAbort.signal.aborted) { log(499, undefined, "The client closed the request."); return; }
     const message = error instanceof UpstreamStreamError ? error.message : "The provider stream ended unexpectedly.";
@@ -228,6 +239,53 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse,
     else if (!response.destroyed && !response.writableEnded) response.destroy();
     log(502, undefined, message);
   }
+}
+
+/** Replaces each image with a description by the model the user chose, or with a note that says why there is none. */
+async function describeImages(body: Obj, candidate: Candidate, context: ImageContext): Promise<Prepared> {
+  const model = candidate.route.desktopModelId;
+  const alias = context.options.imageModel?.();
+  const by = alias ? context.all.find((item) => item.route.desktopModelId === alias && item.route.readsImages !== false) : undefined;
+  let described = 0; let leftOut = 0;
+  const replaced = await replaceImages(body, async (source) => {
+    if (!alias || !by) { leftOut++; return leftOutText(model, alias ? LEFT_OUT.unusable(alias) : LEFT_OUT.none); }
+    const key = imageKey(alias, source);
+    const description = context.descriptions.get(key) ?? await describeImage(source, by, model, context);
+    if (typeof description !== "string") { leftOut++; return leftOutText(model, description.reason); }
+    context.descriptions.set(key, description);
+    described++;
+    return describedText(alias, model, description);
+  });
+  return { body: replaced, described, leftOut };
+}
+
+/** Asks `by` to describe one image, and lists that request with its tokens and cost. */
+async function describeImage(source: Obj, by: Candidate, model: string, context: ImageContext): Promise<string | { reason: string }> {
+  const started = Date.now();
+  const alias = by.route.desktopModelId;
+  const body: Obj = { model: alias, max_tokens: DESCRIBE_MAX_TOKENS, messages: [{ role: "user", content: [{ type: "image", source }, { type: "text", text: DESCRIBE_PROMPT }] }] };
+  const outcome = await tryCandidate(by, body, false, context.incoming, context.signal);
+  let meter: Meter | undefined; let description = "";
+  if (outcome.response) {
+    try {
+      const text = await outcome.response.text();
+      const format = by.resolved.profile.apiFormat;
+      let message: Obj;
+      if (format === "anthropic") { message = asObj(JSON.parse(text)); meter = { inputTokens: 0, outputTokens: 0 }; scanUsage(text, meter); }
+      else ({ message, usage: meter } = normalizeProviderResponse(format, JSON.parse(text), by.route, estimateInputTokens(body)));
+      description = array(message.content).map((part) => str(asObj(part).text)).join("").trim();
+    } catch { /* an answer that is not JSON holds no description */ }
+  }
+  const failure = outcome.response ? undefined : failurePayload(outcome, by);
+  const reason = failure ? LEFT_OUT.failed(alias, failure.status) : description ? undefined : LEFT_OUT.empty(alias);
+  const tokens = { inputTokens: meter?.inputTokens ?? 0, outputTokens: meter?.outputTokens ?? 0, cacheReadTokens: meter?.cacheReadTokens ?? 0, cacheWriteTokens: meter?.cacheWriteTokens ?? 0 };
+  const cost = meter ? requestCost(by.route, tokens) : undefined;
+  context.options.onLog?.({
+    id: randomUUID(), time: new Date().toISOString(), model: alias, provider: by.resolved.profile.label, upstreamModel: by.route.upstreamModelId, format: by.resolved.profile.apiFormat,
+    stream: false, status: failure?.status ?? outcome.status, durationMs: Date.now() - started, ...tokens, ...(cost !== undefined ? { cost } : {}), attempts: outcome.attempts,
+    describedFor: model, ...(failure ? { error: failure.message } : !description ? { error: "The model answered without a description." } : {}), ...context.client
+  });
+  return reason ? { reason } : description;
 }
 
 async function tryCandidate(candidate: Candidate, request: Obj, streaming: boolean, incoming: IncomingHttpHeaders, client: AbortSignal, tried?: TryTrace): Promise<Outcome> {
