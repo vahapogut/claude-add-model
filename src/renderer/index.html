@@ -305,6 +305,24 @@
         </ol>
         <p class="muted">This settings-file setup is for CLI and IDE sessions; it does not configure the Code tab in Claude Desktop. The gateway token is stored as plain text in your Claude Code <code>settings.json</code>, so keep that file private. All CLI and IDE Claude Code API requests use Model Bridge while these settings are enabled.</p>
       </div>
+      <div class="form-section" id="cc-jobs">
+        <div class="section-head"><div><h3>Which of your models does each job</h3><p>Claude Code reads these when a session starts. While it is connected, a change is written to its settings file right away; otherwise <b>Configure CLI and IDE</b> writes it. <b>Not set</b> leaves the choice to Claude Code. For CLI and IDE sessions only.</p></div></div>
+        <div class="notice hidden" id="cc-jobs-warning"></div>
+        <div class="form-row three">
+          <div class="form-group"><label for="cc-main">New sessions</label><select id="cc-main" data-job="main"></select><div class="hint">The model a session starts on. A model you pick with /model is kept instead.</div></div>
+          <div class="form-group"><label for="cc-subagents">Subagents</label><select id="cc-subagents" data-job="subagents"></select><div class="hint">Helpers Claude starts for part of the work. Explore and Plan stay on the session's model.</div></div>
+          <div class="form-group"><label for="cc-haiku">Background tasks</label><select id="cc-haiku" data-job="haiku"></select><div class="hint">Claude Code's small background requests, and anything that asks for haiku.</div></div>
+        </div>
+        <div class="check-row"><label class="check"><input id="cc-all-subagents" type="checkbox" /><span>Use the subagent model for every subagent, also Explore, Plan and those that ask for a particular model</span></label></div>
+        <div class="job-names">
+          <p class="field-label">When a subagent or an agent file asks for a Claude model by name</p>
+          <div class="form-row three">
+            <div class="form-group"><label for="cc-sonnet">sonnet</label><select id="cc-sonnet" data-job="sonnet"></select></div>
+            <div class="form-group"><label for="cc-opus">opus</label><select id="cc-opus" data-job="opus"></select></div>
+            <div class="form-group"><label for="cc-fable">fable</label><select id="cc-fable" data-job="fable"></select></div>
+          </div>
+        </div>
+      </div>
       <div class="form-section">
         <div class="section-head"><div><h3>CLI and IDE model discovery</h3><p>Claude Code asks the gateway for enabled models at startup. Model Bridge gives its picker-compatible model IDs a private prefix, then maps each request back to the provider model you configured.</p></div></div>
         <div class="config-row">

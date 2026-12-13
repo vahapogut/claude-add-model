@@ -315,11 +315,81 @@ async function run() {
   // This run's temporary folder would be in the picture; the usual location is shown instead.
   await page("document.getElementById('claude-code-path').textContent = 'Settings file: ~/.claude/settings.json.';");
   await shot("claude-code-cli");
+  // ---------- which model does each Claude Code job ----------
+  const codeEnv = () => JSON.parse(fs.readFileSync(claudeCodeSettings, "utf8")).env ?? {};
+  const untilEnv = async (name, value) => {
+    for (let i = 0; i < 80; i++) { if (codeEnv()[name] === value) return; await wait(100); }
+    throw new Error(`Timed out waiting for ${name} to be ${value} in Claude Code's settings; it is ${codeEnv()[name]}.`);
+  };
+  const choose = (id, value) => page(`const select = document.getElementById(${JSON.stringify(id)}); select.value = ${JSON.stringify(value)}; select.dispatchEvent(new Event('change'));`);
+  const chosen = async () => (await page("return window.modelBridge.getState();")).settings.claudeCodeModels;
+  await check("the model for each Claude Code job is chosen from your models and written to its settings while connected", async () => {
+    const offered = await page("return [...document.getElementById('cc-subagents').options].map((option) => option.value);");
+    assert.equal(offered[0], "");
+    assert.ok(["qwen3-coder", "kimi-k2", "glm-4.6", "gemini-pro"].every((alias) => offered.includes(alias)), offered.join(", "));
+    assert.ok(!offered.includes("llava") && !offered.includes("claude-sonnet-api"), "Models clients cannot use are not offered.");
+    assert.equal(await page("return document.getElementById('cc-all-subagents').disabled;"), true);
+    await choose("cc-main", "glm-4.6"); await untilEnv("ANTHROPIC_DEFAULT_MODEL", "glm-4.6");
+    await choose("cc-subagents", "kimi-k2"); await untilEnv("CLAUDE_CODE_SUBAGENT_MODEL", "kimi-k2");
+    await until("!document.getElementById('cc-all-subagents').disabled", "the every-subagent box to be offered");
+    await click("#cc-all-subagents"); await untilEnv("CLAUDE_CODE_SUBAGENT_MODEL_FORCE", "1");
+    await choose("cc-haiku", "qwen3-coder"); await untilEnv("ANTHROPIC_DEFAULT_HAIKU_MODEL", "qwen3-coder");
+    await choose("cc-opus", "gemini-pro"); await untilEnv("ANTHROPIC_DEFAULT_OPUS_MODEL", "gemini-pro");
+    assert.deepEqual(await chosen(), { main: "glm-4.6", subagents: "kimi-k2", allSubagents: true, haiku: "qwen3-coder", opus: "gemini-pro" });
+    assert.match(await text("#toast"), /written to Claude Code's settings/);
+    await choose("cc-subagents", ""); await untilEnv("CLAUDE_CODE_SUBAGENT_MODEL", undefined);
+    assert.equal("CLAUDE_CODE_SUBAGENT_MODEL_FORCE" in codeEnv(), false);
+    assert.deepEqual(await page("return [document.getElementById('cc-all-subagents').checked, document.getElementById('cc-all-subagents').disabled];"), [false, true]);
+    await choose("cc-subagents", "kimi-k2"); await untilEnv("CLAUDE_CODE_SUBAGENT_MODEL", "kimi-k2");
+  });
+  await check("a model that is not one of yours cannot be chosen for a job, and one that is switched off is flagged", async () => {
+    await assert.rejects(page("return window.modelBridge.setClaudeCodeModels({ opus: 'claude-opus-5-5' });"), /"claude-opus-5-5" is not one of your models\./);
+    assert.equal((await chosen()).opus, "gemini-pro");
+    // A chosen model that is switched off later stays chosen, and the page says Claude Code's requests for it fail.
+    await choose("cc-fable", "deepseek-r1"); await untilEnv("ANTHROPIC_DEFAULT_FABLE_MODEL", "deepseek-r1");
+    const setEnabled = async (on) => {
+      await tab("models"); await click('.mm-row[data-alias="deepseek-r1"] [data-action=edit]');
+      await page(`document.getElementById('m-enabled').checked = ${on};`); await click("#m-save");
+      await until("document.getElementById('model-modal').classList.contains('hidden')", "the model window to close");
+      await tab("code");
+    };
+    await setEnabled(false);
+    assert.equal(await page("return document.getElementById('cc-fable').selectedOptions[0].textContent;"), "deepseek-r1 (not enabled)");
+    assert.match(await text("#cc-jobs-warning"), /^deepseek-r1 \(fable\) is not an enabled model\./);
+    assert.equal(await page("return document.getElementById('cc-jobs-warning').classList.contains('hidden');"), false);
+    await setEnabled(true);
+    assert.equal(await page("return document.getElementById('cc-jobs-warning').classList.contains('hidden');"), true);
+    await choose("cc-fable", ""); await untilEnv("ANTHROPIC_DEFAULT_FABLE_MODEL", undefined);
+  });
+  await page("document.getElementById('claude-code-path').textContent = 'Settings file: ~/.claude/settings.json.'; document.getElementById('cc-jobs').scrollIntoView({ block: 'center' });");
+  await shot("claude-code-models");
   await check("the Disconnect button removes those settings again", async () => {
     await click("#disconnect-claude-code");
     await until("document.getElementById('claude-code-state').textContent === 'Not connected'", "Claude Code to show as not connected");
     assert.deepEqual(JSON.parse(fs.readFileSync(claudeCodeSettings, "utf8")), {});
     assert.equal(await page("return document.getElementById('disconnect-claude-code').disabled;"), true);
+  });
+  await check("a model chosen while Claude Code is not connected is written when it is configured", async () => {
+    await choose("cc-sonnet", "deepseek-r1");
+    await until("document.getElementById('toast').textContent.startsWith('Saved. Configure')", "the choice to be saved");
+    assert.deepEqual(JSON.parse(fs.readFileSync(claudeCodeSettings, "utf8")), {});
+    await click("#configure-claude-code");
+    await until("document.getElementById('claude-code-state').textContent === 'Connected'", "Claude Code to show as connected");
+    const env = codeEnv();
+    assert.deepEqual([env.ANTHROPIC_DEFAULT_SONNET_MODEL, env.ANTHROPIC_DEFAULT_MODEL, env.CLAUDE_CODE_SUBAGENT_MODEL, env.CLAUDE_CODE_SUBAGENT_MODEL_FORCE], ["deepseek-r1", "glm-4.6", "kimi-k2", undefined]);
+    await click("#disconnect-claude-code");
+    await until("document.getElementById('claude-code-state').textContent === 'Not connected'", "Claude Code to show as not connected");
+    assert.deepEqual(JSON.parse(fs.readFileSync(claudeCodeSettings, "utf8")), {});
+  });
+  await check("a request for a model that is not set up is listed in Requests as not routed, and not counted in Usage", async () => {
+    const response = await fetch(`http://127.0.0.1:${GATEWAY}/v1/messages`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "anthropic-version": "2023-06-01", "x-model-bridge-client": "claude-code" }, body: JSON.stringify({ model: "claude-haiku-5-5", max_tokens: 64, messages: [{ role: "user", content: "Title this chat." }] }) });
+    assert.equal(response.status, 404);
+    assert.match((await response.json()).error.message, /no enabled model called "claude-haiku-5-5"\. .*Claude Code page/);
+    await tab("requests");
+    const row = "[...document.querySelectorAll('#log-body tr')].find((item) => item.cells[1].textContent === 'claude-haiku-5-5')";
+    await until(`${row}?.cells[2].textContent === 'Not routed'`, "the request to be listed as not routed");
+    assert.match(await page(`return ${row}.cells[8].textContent;`), /no enabled model called/);
+    assert.equal((await page("return window.modelBridge.listUsage();")).some((item) => item.model === "claude-haiku-5-5"), false);
   });
   // ---------- a model's output limit and context window ----------
   const gemma = async () => (await page("return window.modelBridge.getState();")).profiles.find((profile) => profile.label === "Ollama").models.find((item) => item.desktopModelId === "gemma3:27b");

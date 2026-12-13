@@ -54,6 +54,7 @@ Aynı işi Google Antigravity için yapan [antigravity-add-model](https://github
 | **Bağlantı testi** | **Test** düğmesi modele kısa bir istek gönderir ve yanıtı ya da sağlayıcının hatasını gösterir. |
 | **Model başına sınırlar** | Hangi Claude modeli gibi davranacağı, en yüksek efor düzeyi ve 1M bağlam seçeneğinin sunulup sunulmayacağı. Çıktı token sınırı ve bağlam penceresi, her isteği daha küçük bir modelin kabul ettiği boyutta tutar. |
 | **Yeniden deneme ve yedek model** | Ağ hataları, hız sınırları ve sunucu hataları yeniden denenir. Bir model yanıt vermeye başlamadan hata vermeyi sürdürürse, sırayla en çok üç yedek model denenir. Yedekler başka sağlayıcıdan olabilir. |
+| **Claude Code'da hangi işi hangi model yapar** | Claude Code'un yeni oturumlarda, alt ajanlarda, arka plan işlerinde ve `sonnet`, `opus` ya da `fable` istendiğinde kendi modellerinden hangisini kullanacağını seç. Hiçbir modelin karşılamadığı istekler **Requests** sayfasında **Not routed** olarak görünür. |
 | **İstek ayarları** | Her sağlayıcı için ek istek başlıkları, yanıt bekleme süresi ve yeniden deneme sayısı. |
 | **Pano ve istekler** | İstek, token, ortanca süre ve hata toplamları ile son 300 istek: sonuç, süre, token sayıları, yeniden denemeler ve yedek model kullanımı. Yalnızca bellekte tutulur. |
 | **Kullanım ve tahmini maliyet** | Her gün ve model için istek, hata ve girdi, önbellekten okunan girdi ve çıktı token sayıları; bilgisayarında 365 gün saklanır. Modele fiyat girersen tahmini maliyeti de gösterir. İstemler ve yanıtlar hiçbir zaman saklanmaz. |

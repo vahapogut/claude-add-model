@@ -2,12 +2,12 @@ import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, safeStorage, sh
 import { chmod, mkdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import { basename, isAbsolute, join } from "node:path";
-import { APP_VERSION, DEFAULT_SETTINGS, type AppSettings, type RequestLogEntry, type ResolvedProfile } from "../config";
+import { APP_VERSION, DEFAULT_SETTINGS, type AppSettings, type ClaudeCodeModels, type RequestLogEntry, type ResolvedProfile } from "../config";
 import { desktopGatewayModelId, discoverProviderModels, listCandidates, probeRoute, startGateway, type GatewayHandle } from "../gateway";
-import { deleteProfile, getProfileWithSecret, importProviders, publicProfile, readSettings, readStore, resolveEnabledProfiles, saveProfile, setProfileEnabled, writeSettings } from "./store";
+import { deleteProfile, getProfileWithSecret, importProviders, publicProfile, readSettings, readStore, resolveEnabledProfiles, saveProfile, setProfileEnabled, writeClaudeCodeModels, writeSettings } from "./store";
 import { secureStorageAvailable, secureStorageUnavailableMessage } from "./secure-storage";
 import { PROVIDERS } from "../providers";
-import { claudeCodeStatus, connectClaudeCode, disconnectClaudeCode, type ClaudeCodeTarget } from "../claude-code";
+import { claudeCodeStatus, connectClaudeCode, disconnectClaudeCode, parseClaudeCodeModels, type ClaudeCodeTarget } from "../claude-code";
 import { UsageHistory } from "../usage";
 import { RELEASES_PAGE, UpdateChecker } from "../update";
 import { buildProviderList, readProviderList } from "../provider-list";
@@ -400,7 +400,20 @@ function registerIpc(): void {
   ipcMain.handle("claude-code:disconnect", async (event) => {
     assertTrusted(event);
     const target = claudeCodeTarget();
-    return { ...await disconnectClaudeCode(target), settingsPath: target.settingsPath };
+    return { ...await disconnectClaudeCode({ ...target, aliases: await modelBridgeAliases(settings.claudeCodeModels) }), settingsPath: target.settingsPath };
+  });
+
+  // A choice that is already saved may name a model renamed since, so it is accepted again unchanged.
+  ipcMain.handle("claude-code:models", async (event, choices: unknown) => {
+    assertTrusted(event);
+    const previous = settings.claudeCodeModels;
+    const models = parseClaudeCodeModels(choices, await modelBridgeAliases(previous));
+    settings = await writeClaudeCodeModels(settings, models);
+    const target = claudeCodeTarget();
+    const { connected } = await claudeCodeStatus(target);
+    // The file already holds the gateway token, so writing it again saves no copy.
+    if (connected) await connectClaudeCode({ ...target, token: await getLocalGatewayState(), models, aliases: await modelBridgeAliases(previous, models) });
+    return { settings, written: connected };
   });
 
   ipcMain.handle("log:list", (event) => { assertTrusted(event); return logs; });
@@ -444,8 +457,16 @@ async function configureClaudeCode(): Promise<{ settingsPath: string; models: nu
   if (!routes.length) throw new Error("Enable at least one model route before connecting Claude Code.");
 
   const target = claudeCodeTarget();
-  const result = await connectClaudeCode({ ...target, token: await getLocalGatewayState() });
+  const models = settings.claudeCodeModels;
+  const result = await connectClaudeCode({ ...target, token: await getLocalGatewayState(), models, aliases: await modelBridgeAliases(models) });
   return { settingsPath: target.settingsPath, models: routes.length, ...result };
+}
+
+/** Values Model Bridge may have written for a Claude Code job: every saved alias and every chosen one. */
+async function modelBridgeAliases(...choices: ClaudeCodeModels[]): Promise<string[]> {
+  const saved = (await readStore()).profiles.flatMap((profile) => profile.models.map((model) => model.desktopModelId));
+  const chosen = choices.flatMap((models) => Object.values(models).filter((value): value is string => typeof value === "string"));
+  return [...new Set([...saved, ...chosen])];
 }
 
 function claudeCodeTarget(): ClaudeCodeTarget {

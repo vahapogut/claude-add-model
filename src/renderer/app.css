@@ -334,6 +334,8 @@ input[type="search"]::-webkit-search-cancel-button { display: none; }
 .topbar-search input { background: transparent; }
 
 .check-row { display: flex; gap: 22px; margin-bottom: 4px; }
+.job-names { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--border); }
+.job-names > .field-label { margin-bottom: 10px; }
 .check { display: inline-flex; align-items: center; gap: 8px; color: var(--text2); font-size: 12.5px; cursor: pointer; }
 .check input { width: 15px; height: 15px; accent-color: var(--accent); }
 

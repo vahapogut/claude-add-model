@@ -3,30 +3,63 @@
 import { chmod, mkdir, readFile, readdir, rename, unlink, writeFile } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
+import type { ClaudeCodeModels } from "./config";
 
 export interface ClaudeCodeTarget { settingsPath: string; baseUrl: string; }
+/** `aliases` are the values Model Bridge may have written for a job; a job's variable with any other value is the user's own. */
+interface ModelChoices { models?: ClaudeCodeModels; aliases?: readonly string[]; }
 type Settings = Record<string, unknown>;
 
 const MARKER = /^\s*x-model-bridge-client\s*:/i;
 const COPY_NAME = /^settings\.model-bridge-backup-\d{8}-\d{6}-\d{3}\.json$/;
+/** Claude Code's documented variable for each job. */
+const JOB_VARIABLES = {
+  main: "ANTHROPIC_DEFAULT_MODEL",
+  subagents: "CLAUDE_CODE_SUBAGENT_MODEL",
+  haiku: "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+  sonnet: "ANTHROPIC_DEFAULT_SONNET_MODEL",
+  opus: "ANTHROPIC_DEFAULT_OPUS_MODEL",
+  fable: "ANTHROPIC_DEFAULT_FABLE_MODEL"
+} as const;
+const ALL_SUBAGENTS = "CLAUDE_CODE_SUBAGENT_MODEL_FORCE";
+type Job = keyof typeof JOB_VARIABLES;
+const JOBS = Object.keys(JOB_VARIABLES) as Job[];
+
+/** Checks model choices. With `aliases`, each chosen model must be one of them. */
+export function parseClaudeCodeModels(value: unknown, aliases?: readonly string[]): ClaudeCodeModels {
+  if (value === undefined || value === null) return {};
+  if (!isRecord(value)) throw new Error("Claude Code model choices are invalid.");
+  const models: ClaudeCodeModels = {};
+  for (const job of JOBS) {
+    const chosen = value[job];
+    if (chosen === undefined || chosen === null) continue;
+    if (typeof chosen !== "string") throw new Error("Claude Code model choices are invalid.");
+    const alias = chosen.trim();
+    if (!alias) continue;
+    if (aliases && !aliases.includes(alias)) throw new Error(`"${alias}" is not one of your models.`);
+    models[job] = alias;
+  }
+  if (models.subagents && value.allSubagents === true) models.allSubagents = true;
+  return models;
+}
 
 export async function claudeCodeStatus(target: ClaudeCodeTarget): Promise<{ connected: boolean }> {
   try { return { connected: isConnected((await readSettings(target.settingsPath))?.settings, target.baseUrl) }; }
   catch { return { connected: false }; }
 }
 
-/** Points Claude Code at the gateway. `backupPath` is the copy of the file as it was before Model Bridge changed it. */
-export async function connectClaudeCode(target: ClaudeCodeTarget & { token: string }): Promise<{ backupPath?: string }> {
+/** Points Claude Code at the gateway and at the models chosen for its jobs. `backupPath` is the copy of the file as it was before Model Bridge changed it. */
+export async function connectClaudeCode(target: ClaudeCodeTarget & ModelChoices & { token: string }): Promise<{ backupPath?: string }> {
   const current = await readSettings(target.settingsPath);
   const settings = current?.settings ?? {};
   const env = envOf(settings);
-  const next = { ...settings, env: {
+  const next = { ...settings, env: withJobs({
     ...env,
     ANTHROPIC_BASE_URL: target.baseUrl,
     ANTHROPIC_AUTH_TOKEN: target.token,
     CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY: "1",
     ANTHROPIC_CUSTOM_HEADERS: [...headerLines(env.ANTHROPIC_CUSTOM_HEADERS), "X-Model-Bridge-Client: claude-code"].join("\n")
-  } };
+  }, target.models ?? {}, target.aliases ?? []) };
   // A file that is already connected holds the gateway token, so it is never copied.
   const backupPath = current && !isConnected(settings, target.baseUrl) ? await saveCopy(target.settingsPath, current.raw) : undefined;
   await writeSettings(target.settingsPath, next);
@@ -34,10 +67,10 @@ export async function connectClaudeCode(target: ClaudeCodeTarget & { token: stri
 }
 
 /** Removes what `connectClaudeCode` added and leaves every other setting alone. */
-export async function disconnectClaudeCode(target: ClaudeCodeTarget): Promise<{ changed: boolean }> {
+export async function disconnectClaudeCode(target: ClaudeCodeTarget & Pick<ModelChoices, "aliases">): Promise<{ changed: boolean }> {
   const current = await readSettings(target.settingsPath);
   if (!current || !isConnected(current.settings, target.baseUrl)) return { changed: false };
-  const env = { ...envOf(current.settings) };
+  const env = withJobs(envOf(current.settings), {}, target.aliases ?? []);
   delete env.ANTHROPIC_BASE_URL;
   delete env.ANTHROPIC_AUTH_TOKEN;
   delete env.CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY;
@@ -47,6 +80,22 @@ export async function disconnectClaudeCode(target: ClaudeCodeTarget): Promise<{ 
   if (Object.keys(env).length) next.env = env; else delete next.env;
   await writeSettings(target.settingsPath, next);
   return { changed: true };
+}
+
+/** Sets each chosen job's variable. A job that is not chosen loses its variable only when the value is Model Bridge's. */
+function withJobs(env: Settings, models: ClaudeCodeModels, aliases: readonly string[]): Settings {
+  const next = { ...env };
+  const ours = (value: unknown) => typeof value === "string" && aliases.includes(value);
+  const subagentsWereOurs = ours(env[JOB_VARIABLES.subagents]);
+  for (const job of JOBS) {
+    const variable = JOB_VARIABLES[job];
+    const alias = models[job];
+    if (alias) next[variable] = alias;
+    else if (ours(next[variable])) delete next[variable];
+  }
+  if (models.subagents && models.allSubagents) next[ALL_SUBAGENTS] = "1";
+  else if (models.subagents || subagentsWereOurs) delete next[ALL_SUBAGENTS];
+  return next;
 }
 
 function isConnected(settings: Settings | undefined, baseUrl: string): boolean {

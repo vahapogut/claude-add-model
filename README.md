@@ -54,6 +54,7 @@ It is the sister project of [antigravity-add-model](https://github.com/vahapogut
 | **Connection test** | **Test** sends one short request to the model and shows the answer or the provider's error. |
 | **Per-model limits** | The Claude model it behaves like, the highest effort level, and whether a 1M-context variant is offered. An output token limit and a context window keep each request within what a smaller model accepts. |
 | **Retries and fallbacks** | Network errors, rate limits, and server errors are retried. If a model keeps failing before it starts answering, up to three fallback models are tried in order, across providers. |
+| **Models for each Claude Code job** | Choose which of your models Claude Code uses for new sessions, subagents, background tasks, and when something asks for `sonnet`, `opus`, or `fable`. Requests for a model that no route answers are listed as **Not routed**. |
 | **Request settings** | Extra request headers, response timeout, and retry count for each provider. |
 | **Provider list export and import** | **Export list** saves your providers and models to a file without any API key. **Import list** adds what is missing from such a file, on this or another computer, after showing you the addresses it would add. Nothing you already have is changed. |
 | **Dashboard and requests** | Totals for requests, tokens, median duration, and errors, plus the latest 300 requests with result, duration, token counts, retries, and fallbacks. Kept in memory only. |
@@ -86,6 +87,10 @@ The app screenshots show demo data and are produced by `npm run e2e`, which driv
 **Claude Code terminal and IDE setup**
 
 ![Model Bridge's Claude Code page with separate Desktop and CLI/IDE setup instructions](assets/claude-code-cli.png)
+
+**A model for each Claude Code job**
+
+![Lists for new sessions, subagents, background tasks, and the sonnet, opus, and fable names, each set to one of your models or Not set](assets/claude-code-models.png)
 
 **Claude Desktop Code model picker**
 
@@ -199,11 +204,26 @@ The Claude Desktop setup above also configures Code sessions started in Desktop.
 
 This is Claude Code's documented gateway integration, not reverse engineering. It applies to CLI and IDE sessions, not Claude Desktop's Code tab. The gateway token is stored as plain text in Claude Code's `settings.json` and should be kept private. An existing managed model allowlist or a `modelPicker` setting that replaces built-in options can affect which models appear.
 
+#### Which of your models does each job
+
+On the same page, choose a model for each job Claude Code has. While Claude Code is connected, a change is written to its settings file right away; otherwise **Configure CLI and IDE** writes it. **Not set** leaves the choice to Claude Code. **Disconnect** removes the values Model Bridge wrote and keeps any you set yourself.
+
+| Job | Claude Code setting | What it covers |
+|---|---|---|
+| New sessions | `ANTHROPIC_DEFAULT_MODEL` | The model a session starts on. A model you pick with `/model` is kept instead. |
+| Subagents | `CLAUDE_CODE_SUBAGENT_MODEL` | Subagents Claude starts without asking for a particular model. The built-in Explore and Plan agents stay on the session's model. |
+| Every subagent (the box under it) | `CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1` | The subagent model for every subagent, Explore, Plan, and those that ask for a model included. |
+| Background tasks | `ANTHROPIC_DEFAULT_HAIKU_MODEL` | Claude Code's small background requests, and anything that asks for `haiku`. |
+| `sonnet`, `opus`, `fable` | `ANTHROPIC_DEFAULT_SONNET_MODEL`, `ANTHROPIC_DEFAULT_OPUS_MODEL`, `ANTHROPIC_DEFAULT_FABLE_MODEL` | A subagent, an agent file, or `/model` asking for that name. |
+
+With no model for new sessions and none picked with `/model`, Claude Code asks for a Claude model that no route answers, and the request fails. Model Bridge lists every such request in **Requests** as **Not routed**, under the ID the client asked for, so a job that still needs a model shows up there. Claude Code itself shows its own message for it, not the gateway's.
+
 ## Before you rely on it
 
 - **Your Claude subscription models are not listed alongside.** In third-party mode, Claude Desktop runs on the gateway's models only. To go back, choose the Claude.ai sign-in on Claude Desktop's login screen.
 - **Claude Desktop import was verified on a real Windows installation.** The exported configuration was imported successfully, and DeepSeek V4.1 Flash appeared in the Code tab's model picker.
 - **Claude Code CLI was verified on Windows with v2.1.216.** The gateway model appeared in `/model` and successfully answered a terminal prompt. The IDE extension setup has not been tested separately.
+- **The model choices for each Claude Code job were checked with v2.1.345 on Windows**, in `claude -p` runs through the gateway against a simulated provider: new sessions, subagents, the every-subagent box, and the `haiku`, `sonnet`, `opus`, and `fable` names each reached the chosen model. No background task ran in those runs, so that use of the background model was not seen. They were not tried with real providers.
 - **macOS and Linux packages build in CI, but their Claude Desktop and Claude Code sessions have not yet been manually verified on those operating systems.**
 - **The gateway must be running** for Claude Desktop to answer. Turn on **Start the gateway when Model Bridge opens** and **Keep running in the tray** if you use it daily.
 - **A model is only as capable as its provider.** Listing a model does not give it tool use, image input, reasoning, or a long context window. If it accepts fewer output tokens or a shorter prompt than the Claude model it behaves like, set its output token limit and context window.

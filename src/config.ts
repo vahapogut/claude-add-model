@@ -53,10 +53,14 @@ export interface ResolvedProfile {
 export interface RequestLogEntry {
   id: string;
   time: string;
+  /** The alias that answered, or the ID the client asked for when no enabled model has it. */
   model: string;
   provider: string;
   upstreamModel: string;
-  format: ApiFormat;
+  /** Absent when no model answered. */
+  format?: ApiFormat;
+  /** No enabled model has the ID the client asked for. */
+  notRouted?: true;
   stream: boolean;
   status: number;
   durationMs: number;
@@ -81,6 +85,21 @@ export interface AppSettings {
   liveDiscovery: boolean;
   /** Ask GitHub for the latest release at start and once a day. */
   checkForUpdates: boolean;
+  claudeCodeModels: ClaudeCodeModels;
+}
+
+/** Which of the user's models Claude Code uses for each job. Each value is a model's alias; a job left out is Claude Code's own choice. */
+export interface ClaudeCodeModels {
+  /** The model new sessions start on. */
+  main?: string;
+  subagents?: string;
+  /** Use the subagent model for every subagent, also Explore, Plan and those that ask for a particular model. */
+  allSubagents?: boolean;
+  /** Background tasks and anything that asks for haiku. */
+  haiku?: string;
+  sonnet?: string;
+  opus?: string;
+  fable?: string;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -90,7 +109,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   disableAutoModeChecks: true,
   disableToolSearch: true,
   liveDiscovery: false,
-  checkForUpdates: true
+  checkForUpdates: true,
+  claudeCodeModels: {}
 };
 
 export const DEFAULT_TIMEOUT_SEC = 600;

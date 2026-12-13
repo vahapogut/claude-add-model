@@ -157,7 +157,17 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse,
     : requested.startsWith(LEGACY_CLAUDE_CODE_MODEL_PREFIX) ? requested.slice(LEGACY_CLAUDE_CODE_MODEL_PREFIX.length) : requested;
   const primary = all.find((candidate) => desktopGatewayModelId(candidate.resolved.profile.id, candidate.route) === routeAlias)
     ?? all.find((candidate) => candidate.route.desktopModelId === routeAlias);
-  if (!primary) { sendJson(response, 404, anthroError("not_found_error", `Model "${requested}" is not an enabled route in Model Bridge.`)); return; }
+  if (!primary) {
+    const fromClaudeCode = request.headers["x-model-bridge-client"] === "claude-code";
+    const message = `Model Bridge has no enabled model called "${requested}".${fromClaudeCode ? " On Model Bridge's Claude Code page, choose which of your models Claude Code uses for each job." : ""}`;
+    sendJson(response, 404, anthroError("not_found_error", message));
+    // Listed so a client asking for a model that is not set up, such as one for background work, shows in Requests.
+    if (!isCount) options.onLog?.({
+      id: randomUUID(), time: new Date().toISOString(), model: requested, provider: "", upstreamModel: "", stream: body.stream === true, status: 404, durationMs: 0,
+      inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, attempts: 0, error: message, notRouted: true
+    });
+    return;
+  }
 
   if (isCount) {
     const exact = primary.resolved.profile.apiFormat === "anthropic" ? await countUpstream(primary, body, request.headers, clientAbort.signal) : undefined;

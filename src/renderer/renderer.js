@@ -164,8 +164,8 @@ function requestRow(entry, full) {
   return h("tr", {},
     h("td", { class: "time", text: new Date(entry.time).toLocaleTimeString([], { hour12: false }) }),
     h("td", { class: "mono", text: entry.model }),
-    h("td", { text: entry.provider }),
-    full ? h("td", {}, tag(FORMAT_NAMES[entry.format] || entry.format, "accent")) : null,
+    entry.notRouted ? h("td", {}, tag("Not routed", "yellow")) : h("td", { text: entry.provider }),
+    full ? h("td", {}, entry.format ? tag(FORMAT_NAMES[entry.format] || entry.format, "accent") : null) : null,
     h("td", {}, tag(entry.status === 499 ? "Stopped" : String(entry.status), tone)),
     h("td", { class: "num", text: formatDuration(entry.durationMs) }),
     h("td", { class: "num", text: formatNumber(entry.inputTokens) }),
@@ -269,7 +269,7 @@ function renderProviders() {
 }
 
 function renderRequests() {
-  const visible = state.logs.filter((entry) => matches(entry.model, entry.provider, entry.upstreamModel, entry.error, entry.fallbackFrom, String(entry.status)));
+  const visible = state.logs.filter((entry) => matches(entry.model, entry.provider, entry.upstreamModel, entry.error, entry.fallbackFrom, String(entry.status), entry.notRouted ? "not routed" : ""));
   $("log-body").replaceChildren(...visible.map((entry) => requestRow(entry, true)));
   $("log-empty").classList.toggle("hidden", visible.length > 0);
   $("request-count").textContent = query ? `${visible.length} of ${plural(state.logs.length, "request")}` : plural(state.logs.length, "request");
@@ -343,7 +343,7 @@ async function checkForUpdate() {
   } finally { control.disabled = false; }
 }
 
-function renderAll() { renderStatus(); renderDashboard(); renderModels(); renderProviders(); renderRequests(); renderUsage(); }
+function renderAll() { renderStatus(); renderDashboard(); renderModels(); renderProviders(); renderRequests(); renderUsage(); renderJobs(); }
 
 // ---------- provider window ----------
 
@@ -506,6 +506,35 @@ function renderClaudeCode() {
   $("disconnect-claude-code").disabled = !connected;
   $("claude-code-path").textContent = settingsPath ? `Settings file: ${settingsPath}.` : "";
 }
+const JOB_NAMES = { main: "New sessions", subagents: "Subagents", haiku: "Background tasks", sonnet: "sonnet", opus: "opus", fable: "fable" };
+/** Fills each job's list with the models clients can use, keeping a saved choice that is no longer one of them. */
+function renderJobs() {
+  const chosen = state.settings.claudeCodeModels || {};
+  const listed = listedModels();
+  const usable = new Set(listed.map(({ model }) => model.desktopModelId));
+  for (const select of document.querySelectorAll("[data-job]")) {
+    const alias = chosen[select.dataset.job] || "";
+    const options = [h("option", { value: "", text: "Not set" }), ...listed.map(({ model }) => h("option", { value: model.desktopModelId, text: model.displayName ? `${model.displayName} (${model.desktopModelId})` : model.desktopModelId }))];
+    if (alias && !usable.has(alias)) options.push(h("option", { value: alias, text: `${alias} (not enabled)` }));
+    select.replaceChildren(...options);
+    select.value = alias;
+  }
+  $("cc-all-subagents").checked = chosen.allSubagents === true;
+  $("cc-all-subagents").disabled = !chosen.subagents;
+  const missing = Object.keys(JOB_NAMES).filter((job) => chosen[job] && !usable.has(chosen[job]));
+  const one = missing.length === 1;
+  $("cc-jobs-warning").textContent = missing.length ? `${missing.map((job) => `${chosen[job]} (${JOB_NAMES[job]})`).join(", ")} ${one ? "is" : "are"} not an enabled model. Claude Code's requests for ${one ? "it" : "them"} fail until you enable ${one ? "it" : "them"} or choose another.` : "";
+  $("cc-jobs-warning").classList.toggle("hidden", !missing.length);
+}
+async function saveJobs() {
+  const choices = Object.fromEntries([...document.querySelectorAll("[data-job]")].map((select) => [select.dataset.job, select.value]));
+  choices.allSubagents = $("cc-all-subagents").checked;
+  try {
+    const result = await api.setClaudeCodeModels(choices);
+    state.settings = result.settings;
+    notify(result.written ? "Saved and written to Claude Code's settings. Claude Code uses it from its next session." : "Saved. Configure CLI and IDE writes it to Claude Code's settings.");
+  } finally { renderJobs(); }
+}
 async function refreshClaudeCode() {
   state.claudeCode = await api.getClaudeCodeStatus();
   renderClaudeCode();
@@ -560,6 +589,7 @@ $("import-providers").addEventListener("click", guard(importProviders));
 $("open-docs").addEventListener("click", () => api.openDocs());
 $("configure-claude-code").addEventListener("click", guard(configureClaudeCode));
 $("disconnect-claude-code").addEventListener("click", guard(disconnectClaudeCode));
+for (const input of [...document.querySelectorAll("[data-job]"), $("cc-all-subagents")]) input.addEventListener("change", guard(saveJobs));
 $("open-claude-code-docs").addEventListener("click", () => api.openClaudeCodeDocs());
 $("clear-log").addEventListener("click", guard(async () => { await api.clearLog(); state.logs = []; renderDashboard(); renderRequests(); }));
 for (const item of $("usage-range").children) item.addEventListener("click", () => { usageRange = item.dataset.range; renderUsage(); });

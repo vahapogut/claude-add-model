@@ -126,6 +126,23 @@ const lastSeen = () => seen[seen.length - 1];
     assert.equal((await call("/v1/messages", request("hidden", false))).status, 404);
     assert.equal((await call("/v1/messages", request("oa-off", false))).status, 404);
   });
+  await check("a request for a model no enabled route answers is listed as not routed, under the ID it asked for", async () => {
+    const before = logs.length;
+    const { status, json } = await call("/v1/messages", request("claude-haiku-5-5", true));
+    assert.equal(status, 404);
+    assert.equal(json.error.message, 'Model Bridge has no enabled model called "claude-haiku-5-5".');
+    assert.equal(logs.length, before + 1);
+    const entry = logs[logs.length - 1];
+    assert.deepEqual([entry.model, entry.provider, entry.upstreamModel, entry.status, entry.notRouted, entry.stream, entry.attempts, entry.inputTokens, "format" in entry, "cost" in entry], ["claude-haiku-5-5", "", "", 404, true, true, 0, 0, false, false]);
+    assert.equal(entry.error, json.error.message);
+    // Requests from Claude Code carry Model Bridge's header, and are told where to choose a model for the job.
+    const fromClaudeCode = await call("/v1/messages", request("claude-opus-5-5", false), { authorization: `Bearer ${TOKEN}`, "x-model-bridge-client": "claude-code" });
+    assert.match(fromClaudeCode.json.error.message, /^Model Bridge has no enabled model called "claude-opus-5-5"\. .*Claude Code page/);
+    // Counting tokens asks no model for an answer, so it is not listed.
+    const listed = logs.length;
+    assert.equal((await call("/v1/messages/count_tokens", request("claude-haiku-5-5", false))).status, 404);
+    assert.equal(logs.length, listed);
+  });
   await check("chat completions: complete response with cached-token usage", async () => {
     const { status, json } = await call("/v1/messages", request("oa-plain", false));
     assert.equal(status, 200);
@@ -433,6 +450,45 @@ const lastSeen = () => seen[seen.length - 1];
     await disconnect(target);
     assert.deepEqual(await status(target), { connected: false });
   });
+  const connectWith = (target, models, aliases) => claudeCode().connectClaudeCode({ settingsPath: target.settingsPath, baseUrl: target.baseUrl, token: "gw-token", models, aliases });
+  const disconnectWith = (target, aliases) => claudeCode().disconnectClaudeCode({ settingsPath: target.settingsPath, baseUrl: target.baseUrl, aliases });
+  const JOB_VARIABLES = ["ANTHROPIC_DEFAULT_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL_FORCE", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_FABLE_MODEL"];
+  const jobs = (target) => Object.fromEntries(Object.entries(read(target).env).filter(([name]) => JOB_VARIABLES.includes(name)));
+  const ALIASES = ["glm", "kimi", "qwen-small", "deepseek"];
+
+  await check("claude code: the model chosen for each job is written as Claude Code's own setting", async () => {
+    const target = folder("jobs", mine);
+    await connectWith(target, { main: "glm", subagents: "kimi", allSubagents: true, haiku: "qwen-small", sonnet: "glm", opus: "kimi", fable: "deepseek" }, ALIASES);
+    assert.deepEqual(jobs(target), { ANTHROPIC_DEFAULT_MODEL: "glm", CLAUDE_CODE_SUBAGENT_MODEL: "kimi", CLAUDE_CODE_SUBAGENT_MODEL_FORCE: "1", ANTHROPIC_DEFAULT_HAIKU_MODEL: "qwen-small", ANTHROPIC_DEFAULT_SONNET_MODEL: "glm", ANTHROPIC_DEFAULT_OPUS_MODEL: "kimi", ANTHROPIC_DEFAULT_FABLE_MODEL: "deepseek" });
+    assert.equal(read(target).env.EDITOR, "vim");
+  });
+  await check("claude code: a job set back to Not set loses Model Bridge's value, and a value the user set stays", async () => {
+    const target = folder("unset", JSON.stringify({ env: { ANTHROPIC_DEFAULT_SONNET_MODEL: "their-sonnet" } }));
+    await connectWith(target, { main: "glm", subagents: "kimi", allSubagents: true }, ALIASES);
+    await connectWith(target, { main: "kimi", subagents: "glm" }, ALIASES);
+    assert.deepEqual(jobs(target), { ANTHROPIC_DEFAULT_MODEL: "kimi", CLAUDE_CODE_SUBAGENT_MODEL: "glm", ANTHROPIC_DEFAULT_SONNET_MODEL: "their-sonnet" });
+    await connectWith(target, {}, ALIASES);
+    assert.deepEqual(jobs(target), { ANTHROPIC_DEFAULT_SONNET_MODEL: "their-sonnet" });
+  });
+  await check("claude code: disconnecting removes the models Model Bridge chose and keeps the user's own", async () => {
+    const theirs = { env: { EDITOR: "vim", ANTHROPIC_DEFAULT_HAIKU_MODEL: "their-haiku" } };
+    const target = folder("jobs-off", JSON.stringify(theirs));
+    await connectWith(target, { main: "glm", subagents: "kimi", allSubagents: true, opus: "deepseek" }, ALIASES);
+    assert.deepEqual(Object.keys(jobs(target)).sort(), ["ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL_FORCE"]);
+    await disconnectWith(target, ALIASES);
+    assert.deepEqual(read(target), theirs);
+  });
+  await check("claude code: a model chosen for a job must be one of yours", async () => {
+    const { parseClaudeCodeModels } = claudeCode();
+    assert.deepEqual(parseClaudeCodeModels({ main: " glm ", subagents: "", haiku: "kimi", allSubagents: true }, ALIASES), { main: "glm", haiku: "kimi" });
+    assert.deepEqual(parseClaudeCodeModels({ subagents: "kimi", allSubagents: true }, ALIASES), { subagents: "kimi", allSubagents: true });
+    assert.throws(() => parseClaudeCodeModels({ opus: "claude-opus-5-5" }, ALIASES), /^Error: "claude-opus-5-5" is not one of your models\.$/);
+    assert.throws(() => parseClaudeCodeModels({ main: 7 }, ALIASES), /invalid/);
+    assert.throws(() => parseClaudeCodeModels(["glm"], ALIASES), /invalid/);
+    assert.deepEqual(parseClaudeCodeModels(undefined, ALIASES), {});
+    // Saved choices are read back without the list, so one whose model was renamed still shows up, as missing.
+    assert.deepEqual(parseClaudeCodeModels({ main: "old-name", other: "x" }), { main: "old-name" });
+  });
   // ---------- usage history file ----------
   const usage = () => require(path.join(__dirname, "..", "dist", "usage.js"));
   const history = (name, options) => new (usage().UsageHistory)(path.join(sandbox, `${name}.json`), options);
@@ -454,6 +510,12 @@ const lastSeen = () => seen[seen.length - 1];
     const totals = history("errors");
     totals.record(served()); totals.record(failedRequest(429)); totals.record(failedRequest(499));
     assert.deepEqual([totals.rows()[0].requests, totals.rows()[0].errors], [3, 1]);
+  });
+  await check("usage: a request no model answered is not counted for any model", async () => {
+    const totals = history("not-routed");
+    const { format, ...rest } = failedRequest(404);
+    totals.record({ ...rest, model: "claude-haiku-5-5", provider: "", upstreamModel: "", notRouted: true });
+    assert.deepEqual(totals.rows(), []);
   });
   await check("usage: days and models are kept apart, and a model without prices has no cost", async () => {
     const totals = history("apart");

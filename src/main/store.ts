@@ -2,7 +2,8 @@ import { app, safeStorage } from "electron";
 import { randomUUID } from "node:crypto";
 import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { DEFAULT_SETTINGS, type AppSettings, type ModelRoute, type ProviderProfile, type ResolvedProfile } from "../config";
+import { parseClaudeCodeModels } from "../claude-code";
+import { DEFAULT_SETTINGS, type AppSettings, type ClaudeCodeModels, type ModelRoute, type ProviderProfile, type ResolvedProfile } from "../config";
 import { isRecord, parseAuth, parseFormat, parseHeaders, parseInteger, parseModels, planImport, textField, validateUpstreamUrl, type ImportPlan } from "../provider-list";
 import { secureStorageAvailable, secureStorageUnavailableMessage } from "./secure-storage";
 
@@ -127,20 +128,34 @@ function resolveProfile(saved: StoredProfile): ResolvedProfile {
 export async function readSettings(): Promise<AppSettings> {
   try {
     const parsed: unknown = JSON.parse(await readFile(settingsPath(), "utf8"));
-    return mergeSettings(DEFAULT_SETTINGS, parsed);
+    let claudeCodeModels: ClaudeCodeModels = {};
+    try { claudeCodeModels = parseClaudeCodeModels(isRecord(parsed) ? parsed.claudeCodeModels : undefined); } catch { /* an unreadable choice is left out */ }
+    return { ...mergeSettings(DEFAULT_SETTINGS, parsed), claudeCodeModels };
   } catch { return { ...DEFAULT_SETTINGS }; }
 }
 
+/** Saves the switches in `patch`. Model choices are saved only through `writeClaudeCodeModels`, which checks them. */
 export async function writeSettings(current: AppSettings, patch: unknown): Promise<AppSettings> {
   const next = mergeSettings(current, patch);
   await writeJson(settingsPath(), next);
   return next;
 }
 
+export async function writeClaudeCodeModels(current: AppSettings, claudeCodeModels: ClaudeCodeModels): Promise<AppSettings> {
+  const next = { ...current, claudeCodeModels };
+  await writeJson(settingsPath(), next);
+  return next;
+}
+
+type Switch = { [K in keyof AppSettings]: AppSettings[K] extends boolean ? K : never }[keyof AppSettings];
+
 function mergeSettings(base: AppSettings, patch: unknown): AppSettings {
   const next = { ...base };
   if (!isRecord(patch)) return next;
-  for (const key of Object.keys(DEFAULT_SETTINGS) as (keyof AppSettings)[]) if (typeof patch[key] === "boolean") next[key] = patch[key];
+  for (const key of Object.keys(DEFAULT_SETTINGS) as (keyof AppSettings)[]) {
+    const value = patch[key];
+    if (typeof DEFAULT_SETTINGS[key] === "boolean" && typeof value === "boolean") next[key as Switch] = value;
+  }
   return next;
 }
 

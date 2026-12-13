@@ -40,6 +40,8 @@ export class UsageHistory {
 
   /** Adds one finished request to its day's totals and saves a moment later. */
   record(entry: RequestLogEntry): void {
+    // No model of the user's answered it, so there is no model to count it for.
+    if (entry.notRouted) return;
     const day = localDay(new Date(entry.time));
     const key = `${day}\n${entry.provider}\n${entry.model}`;
     let row = this.byKey.get(key);
