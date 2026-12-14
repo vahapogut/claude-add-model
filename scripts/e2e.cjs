@@ -56,6 +56,8 @@ const fake = http.createServer((req, res) => {
     await wait(180 + Math.floor(Math.random() * 520));
     if (body.model === "phi4-mini") return json(404, { error: { message: "model 'phi4-mini' not found, try pulling it first" } });
     if (req.url.startsWith("/lm/")) return json(503, { error: { message: "Model is still loading." } });
+    // Searches like OpenRouter does when its search tool is sent.
+    if (req.url.startsWith("/search/")) return json(200, { choices: [{ message: { content: "Model Bridge 0.3 came out this week.", annotations: [{ type: "url_citation", url_citation: { url: "https://example.com/model-bridge", title: "Model Bridge" } }] }, finish_reason: "stop" }], usage: { prompt_tokens: 900, completion_tokens: 40 } });
     if (!body.stream) return json(200, { choices: [{ message: { content: "ready" }, finish_reason: "stop" }], usage: { prompt_tokens: 18, completion_tokens: 2 } });
     res.writeHead(200, { "content-type": "text/event-stream" });
     const words = "The gateway translated this request and streamed the answer back.".split(" ");
@@ -783,6 +785,79 @@ async function run() {
     assert.equal(await text("#toast"), "This file is too large to be a provider list.");
     assert.deepEqual([asked.questions.length, (await savedProfiles()).length], [questions, 5]);
   });
+  // ---------- web search for your models ----------
+  const searchModel = async () => (await page("return window.modelBridge.getState();")).settings.searchModel;
+  const searchWith = async (alias) => { await page(`const select = document.getElementById('search-model'); select.value = ${JSON.stringify(alias)}; select.dispatchEvent(new Event('change'));`); for (let i = 0; i < 40 && (await searchModel() ?? "") !== alias; i++) await wait(100); };
+  // What Claude Code sends when its main model calls WebSearch.
+  const searchRequest = async (alias) => (await fetch(`http://127.0.0.1:${GATEWAY}/v1/messages`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "anthropic-version": "2023-06-01" },
+    body: JSON.stringify({ model: alias, max_tokens: 128000, tools: [{ type: "web_search_20250305", name: "web_search", max_uses: 8 }], messages: [{ role: "user", content: [{ type: "text", text: "Perform a web search for the query: model bridge release" }] }] }) })).json();
+  await check("Search the web with offers only your models whose provider can search, and saves the choice", async () => {
+    await tab("models");
+    const options = await page("return [...document.getElementById('search-model').options].map((option) => [option.value, option.textContent]);");
+    assert.deepEqual(options, [["", "Not set"], ["gemini-pro", "Gemini 3 Pro (gemini-pro)"], ["kimi-k2", "Kimi K2 (kimi-k2)"]]);
+    await searchWith("kimi-k2");
+    assert.equal(await searchModel(), "kimi-k2");
+    await assert.rejects(page("return window.modelBridge.setSearchModel('qwen3-coder');"), /qwen3-coder cannot search the web\. Models from OpenAI \(Responses format\), Anthropic, Google Gemini and OpenRouter can\./);
+    await assert.rejects(page("return window.modelBridge.setSearchModel('claude-opus-5-5');"), /"claude-opus-5-5" is not one of your models\./);
+    assert.equal(await searchModel(), "kimi-k2");
+    await shot("web-search");
+  });
+  await check("a search asked of a model that cannot search is run by the chosen model, and listed for the model that asked", async () => {
+    // A search model on loopback, so no real provider is asked.
+    const scout = { label: "Search (local)", providerPreset: "openrouter", apiFormat: "openai", auth: "none", upstreamBaseUrl: `http://127.0.0.1:${UP}/search/v1`, models: [model("web-scout", "scout", { displayName: "Web Scout" })] };
+    await page(`await window.modelBridge.saveProfile(${JSON.stringify(scout)});`);
+    // The page reads the providers again, as it does after a restart.
+    await page("location.reload();"); await wait(900);
+    try {
+      await tab("models");
+      await searchWith("web-scout");
+      assert.equal(await searchModel(), "web-scout");
+      const from = received.length;
+      const answer = await searchRequest("qwen3-coder");
+      assert.deepEqual(received.slice(from).map((body) => [body.model, body.tools]), [["scout", [{ type: "openrouter:web_search" }]]]);
+      assert.deepEqual(answer.content.map((block) => block.type), ["server_tool_use", "web_search_tool_result", "text"]);
+      assert.deepEqual([answer.content[1].content[0].url, answer.content[2].text], ["https://example.com/model-bridge", "Model Bridge 0.3 came out this week."]);
+      await tab("requests");
+      assert.match(await page("return document.querySelector('#log-body tr').textContent;"), /web-scout.*Searches the web for qwen3-coder/);
+      // A search the chosen model is asked for itself is listed as its own.
+      await searchRequest("web-scout");
+      await tab("requests");
+      const own = await page("return document.querySelector('#log-body tr').textContent;");
+      assert.match(own, /web-scout.*Searches the web/);
+      assert.doesNotMatch(own, /Searches the web for/);
+    } finally {
+      const id = (await savedProfiles()).find((profile) => profile.label === scout.label)?.id;
+      if (id) await page(`await window.modelBridge.deleteProfile(${JSON.stringify(id)});`);
+      await page("location.reload();"); await wait(900);
+    }
+  });
+  await check("with no model chosen, a search asked of a model that cannot search is answered with a note, and the setup check says so", async () => {
+    await tab("models");
+    await searchWith("");
+    assert.equal(await searchModel(), undefined);
+    const from = received.length;
+    const answer = await searchRequest("qwen3-coder");
+    assert.equal(received.length, from, "no provider is asked");
+    assert.deepEqual(answer.content, [{ type: "text", text: "No web search was done: qwen3-coder cannot search the web, and no model is chosen to search the web on Model Bridge's Models page." }]);
+    await tab("requests");
+    const row = await page("return document.querySelector('#log-body tr').textContent;");
+    assert.match(row, /qwen3-coder.*No web search was done/);
+    assert.doesNotMatch(row, /Searches the web/);
+    await tab("check");
+    await until("document.getElementById('check-groups').dataset.checked === 'yes'", "the setup check to run");
+    assert.equal(await page(`return ${checkRow("web-search")}.dataset.level;`), "info");
+    assert.match(await rowText("web-search", "title"), /^Web searches asked of .+ are not done$/);
+    assert.match(await rowText("web-search", "detail"), /qwen3-coder.* cannot search the web, and no model is chosen to search for them\./);
+    // With a model chosen that can search, the setup check has nothing to say about searches.
+    await tab("models");
+    await searchWith("kimi-k2");
+    await tab("check");
+    await recheck();
+    assert.equal(await page(`return Boolean(${checkRow("web-search")});`), false);
+    await tab("models");
+    await searchWith("");
+  });
+
   await check("a newer release shows a notice with a link to its page", async () => {
     release.tag = "v99.1.0";
     await tab("settings"); await click("#check-update");

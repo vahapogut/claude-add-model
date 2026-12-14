@@ -86,6 +86,8 @@ export interface RequestLogEntry {
   imagesDescribed?: number;
   /** Images replaced by a note saying why there is no description. */
   imagesLeftOut?: number;
+  /** A web search Claude Code asked of the model with this alias: run by this entry's model, or answered with why none was done. */
+  searchedFor?: string;
 }
 
 export interface AppSettings {
@@ -102,6 +104,8 @@ export interface AppSettings {
   claudeCodeModels: ClaudeCodeModels;
   /** Alias of the model that describes images for models that cannot read them. */
   imageModel?: string;
+  /** Alias of the model that runs the web searches Claude Code asks for. */
+  searchModel?: string;
 }
 
 /** Which of the user's models Claude Code uses for each job. Each value is a model's alias; a job left out is Claude Code's own choice. */

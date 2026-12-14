@@ -6,10 +6,12 @@ import { parseClaudeCodeModels } from "../claude-code";
 import { DEFAULT_SETTINGS, type AppSettings, type ClaudeCodeModels, type ModelRoute, type ProviderProfile, type ResolvedProfile } from "../config";
 import { isRecord, parseAuth, parseFormat, parseHeaders, parseInteger, parseModels, planImport, textField, validateUpstreamUrl, type ImportPlan } from "../provider-list";
 import { secureStorageAvailable, secureStorageUnavailableMessage } from "./secure-storage";
+import { searchKind } from "../web-search";
 
 interface StoredProfile extends ProviderProfile { secretCiphertext?: string; }
 interface StoreData { version: 3; profiles: StoredProfile[]; }
-export type PublicProfile = ProviderProfile & { hasKey: boolean };
+/** canSearch: Model Bridge can have this provider search the web. */
+export type PublicProfile = ProviderProfile & { hasKey: boolean; canSearch: boolean };
 
 const storePath = () => join(app.getPath("userData"), "profiles.json");
 const settingsPath = () => join(app.getPath("userData"), "settings.json");
@@ -28,7 +30,7 @@ export async function readStore(): Promise<StoreData> {
 
 export function publicProfile(profile: StoredProfile): PublicProfile {
   const { secretCiphertext, ...safe } = profile;
-  return { ...safe, hasKey: Boolean(secretCiphertext) };
+  return { ...safe, hasKey: Boolean(secretCiphertext), canSearch: searchKind(profile) !== undefined };
 }
 
 export async function saveProfile(input: unknown): Promise<PublicProfile> {
@@ -131,7 +133,8 @@ export async function readSettings(): Promise<AppSettings> {
     let claudeCodeModels: ClaudeCodeModels = {};
     try { claudeCodeModels = parseClaudeCodeModels(isRecord(parsed) ? parsed.claudeCodeModels : undefined); } catch { /* an unreadable choice is left out */ }
     const imageModel = isRecord(parsed) && typeof parsed.imageModel === "string" ? parsed.imageModel.trim() : "";
-    return { ...mergeSettings(DEFAULT_SETTINGS, parsed), claudeCodeModels, ...(imageModel ? { imageModel } : {}) };
+    const searchModel = isRecord(parsed) && typeof parsed.searchModel === "string" ? parsed.searchModel.trim() : "";
+    return { ...mergeSettings(DEFAULT_SETTINGS, parsed), claudeCodeModels, ...(imageModel ? { imageModel } : {}), ...(searchModel ? { searchModel } : {}) };
   } catch { return { ...DEFAULT_SETTINGS }; }
 }
 
@@ -152,6 +155,14 @@ export async function writeClaudeCodeModels(current: AppSettings, claudeCodeMode
 export async function writeImageModel(current: AppSettings, imageModel: string | undefined): Promise<AppSettings> {
   const { imageModel: _, ...rest } = current;
   const next: AppSettings = imageModel ? { ...rest, imageModel } : rest;
+  await writeJson(settingsPath(), next);
+  return next;
+}
+
+/** Saves the model that runs web searches, already checked by `chooseSearchModel`; undefined clears it. */
+export async function writeSearchModel(current: AppSettings, searchModel: string | undefined): Promise<AppSettings> {
+  const { searchModel: _, ...rest } = current;
+  const next: AppSettings = searchModel ? { ...rest, searchModel } : rest;
   await writeJson(settingsPath(), next);
   return next;
 }

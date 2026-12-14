@@ -9,6 +9,7 @@ import { requestCost } from "./usage";
 import { applyLimits } from "./limits";
 import { Trace, type RequestDetail, type TryTrace } from "./inspector";
 import { DESCRIBE_MAX_TOKENS, DESCRIBE_PROMPT, DescriptionCache, LEFT_OUT, describedText, hasImages, imageKey, leftOutText, replaceImages } from "./images";
+import { NOT_SEARCHED, isSearchRequest, notSearchedText, searchBody, searchContent, searchKind, searchQuery, searchSources, withSearch, type SearchKind } from "./web-search";
 
 const MAX_BODY_BYTES = 64 * 1024 * 1024;
 const REQUEST_TIMEOUT_MS = 30 * 60 * 1000;
@@ -29,6 +30,8 @@ export interface GatewayOptions {
   inspect?: () => boolean;
   /** Read on every request: the alias of the model that describes images for models that cannot read them. */
   imageModel?: () => string | undefined;
+  /** Read on every request: the alias of the model that runs the web searches Claude Code asks for. */
+  searchModel?: () => string | undefined;
   onLog?: (entry: RequestLogEntry, detail?: RequestDetail) => void;
 }
 export interface GatewayHandle { close(): Promise<void>; }
@@ -39,6 +42,7 @@ interface Outcome { response?: Response; status: number; errorBody: string; retr
 interface Meter { inputTokens: number; outputTokens: number; cacheReadTokens?: number; cacheWriteTokens?: number; }
 interface ImageContext { all: Candidate[]; options: GatewayOptions; descriptions: DescriptionCache; incoming: IncomingHttpHeaders; signal: AbortSignal; client: Pick<RequestLogEntry, "client">; }
 interface Prepared { body: Obj; described: number; leftOut: number; }
+interface SearchContext { all: Candidate[]; options: GatewayOptions; incoming: IncomingHttpHeaders; signal: AbortSignal; client: Pick<RequestLogEntry, "client">; }
 
 export async function discoverProviderModels(options: DiscoveryOptions): Promise<string[]> {
   const target = discoveryEndpoint(options);
@@ -189,6 +193,9 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse,
     return;
   }
 
+  // A web search goes to a model that can search, or is answered with why none was done, instead of being answered from memory.
+  if (isSearchRequest(body) && await searchTheWeb(body, primary, { all, options, incoming: request.headers, signal: clientAbort.signal, client }, response, trace)) return;
+
   const started = Date.now();
   const streaming = body.stream === true;
   const chain = [primary];
@@ -288,7 +295,79 @@ async function describeImage(source: Obj, by: Candidate, model: string, context:
   return reason ? { reason } : description;
 }
 
-async function tryCandidate(candidate: Candidate, request: Obj, streaming: boolean, incoming: IncomingHttpHeaders, client: AbortSignal, tried?: TryTrace): Promise<Outcome> {
+/**
+ * Runs a web search with the model chosen to search, or with the asking model when its provider can search, and answers
+ * with its sources as search results. Answers why no search was done when no model can. False: the request goes on as it is.
+ */
+async function searchTheWeb(body: Obj, primary: Candidate, context: SearchContext, response: ServerResponse, trace?: Trace): Promise<boolean> {
+  const model = primary.route.desktopModelId;
+  const chosen = context.options.searchModel?.();
+  let by: Candidate | undefined; let reason: string | undefined;
+  if (chosen) {
+    by = context.all.find((item) => item.route.desktopModelId === chosen && searchKind(item.resolved.profile));
+    if (!by) reason = NOT_SEARCHED.unusable(chosen);
+  } else if (searchKind(primary.resolved.profile)) by = primary;
+  // Anthropic-format endpoints may run the search tool themselves.
+  else if (primary.resolved.profile.apiFormat === "anthropic") return false;
+  else reason = NOT_SEARCHED.none(model);
+
+  const started = Date.now();
+  const streaming = body.stream === true;
+  let content: Obj[] = []; let meter: Meter | undefined; let outcome: Outcome | undefined; let error: string | undefined; let status = 200;
+  const kind = by && searchKind(by.resolved.profile);
+  if (by && kind) {
+    const alias = by.route.desktopModelId;
+    const request = searchBody(body, alias, kind);
+    const tried = trace?.startTry({ model: alias, upstreamModel: by.route.upstreamModelId, provider: by.resolved.profile.label, secret: by.resolved.secret });
+    outcome = await tryCandidate(by, request, false, context.incoming, context.signal, tried, kind);
+    tried?.finish(outcome.status, outcome.attempts);
+    status = outcome.status;
+    if (outcome.response) {
+      try {
+        const text = await outcome.response.text(); tried?.push(text);
+        const parsed: unknown = JSON.parse(text);
+        const format = by.resolved.profile.apiFormat;
+        if (format === "anthropic") { content = array(asObj(parsed).content).map(asObj); meter = { inputTokens: 0, outputTokens: 0 }; scanUsage(text, meter); }
+        else {
+          const normalized = normalizeProviderResponse(format, parsed, by.route, estimateInputTokens(request));
+          meter = normalized.usage;
+          content = searchContent(searchQuery(body), searchSources(kind, parsed), array(normalized.message.content).map(asObj).filter((part) => part.type === "text" && str(part.text).trim()));
+        }
+      } catch { content = []; }
+      if (!content.some((part) => part.type === "web_search_tool_result" || (part.type === "text" && str(part.text).trim()))) { reason = NOT_SEARCHED.empty(alias); error = "The model answered without results."; }
+    } else if (!context.signal.aborted) {
+      const failure = failurePayload(outcome, by);
+      reason = NOT_SEARCHED.failed(alias, failure.status); error = failure.message;
+    }
+  }
+  const logged = by && outcome ? by : primary;
+  const log = () => {
+    const tokens = { inputTokens: meter?.inputTokens ?? 0, outputTokens: meter?.outputTokens ?? 0, cacheReadTokens: meter?.cacheReadTokens ?? 0, cacheWriteTokens: meter?.cacheWriteTokens ?? 0 };
+    const cost = meter ? requestCost(logged.route, tokens) : undefined;
+    context.options.onLog?.({
+      id: randomUUID(), time: new Date().toISOString(), model: logged.route.desktopModelId, provider: logged.resolved.profile.label, upstreamModel: logged.route.upstreamModelId,
+      format: logged.resolved.profile.apiFormat, stream: streaming, status, durationMs: Date.now() - started, ...tokens, ...(cost !== undefined ? { cost } : {}), attempts: outcome?.attempts ?? 0,
+      searchedFor: model, ...(error ? { error } : {}), ...context.client
+    }, trace?.detail());
+  };
+  if (context.signal.aborted) { error = "The client closed the request."; status = 499; log(); return true; }
+  if (reason && !error) error = notSearchedText(reason);
+  const message: Obj = {
+    id: `msg_${randomUUID().replace(/-/g, "")}`, type: "message", role: "assistant", model: body.model,
+    content: reason ? [{ type: "text", text: notSearchedText(reason) }] : content, stop_reason: "end_turn", stop_sequence: null,
+    usage: { input_tokens: meter?.inputTokens ?? 0, output_tokens: meter?.outputTokens ?? 0 }
+  };
+  if (streaming) {
+    response.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache, no-transform", connection: "keep-alive" });
+    trace?.answerStream(200);
+    emitCompleteAsStream(message, (event, data) => { if (!response.destroyed) response.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); trace?.answerEvent(data); });
+    response.end();
+  } else { sendJson(response, 200, message); trace?.answerJson(200, message); }
+  log();
+  return true;
+}
+
+async function tryCandidate(candidate: Candidate, request: Obj, streaming: boolean, incoming: IncomingHttpHeaders, client: AbortSignal, tried?: TryTrace, search?: SearchKind): Promise<Outcome> {
   const { profile } = candidate.resolved;
   // Each model in the chain has its own output limit and context window.
   const limited = applyLimits(request, candidate.route);
@@ -303,7 +382,7 @@ async function tryCandidate(candidate: Candidate, request: Obj, streaming: boole
     const timer = setTimeout(() => headerTimer.abort(), headerTimeoutMs);
     try {
       const signal = AbortSignal.any([client, headerTimer.signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]);
-      const upstream = await callUpstream(candidate, body, streaming, incoming, signal, includeUsage, tried);
+      const upstream = await callUpstream(candidate, body, streaming, incoming, signal, includeUsage, tried, search);
       clearTimeout(timer);
       if (upstream.ok) { tried?.received(upstream.status, upstream.headers); return { response: upstream, status: upstream.status, errorBody: "", retryAfter: null, attempts: attempt + 1 }; }
       const errorBody = await upstream.text().catch(() => "");
@@ -325,7 +404,7 @@ async function tryCandidate(candidate: Candidate, request: Obj, streaming: boole
   return last;
 }
 
-function callUpstream(candidate: Candidate, body: Obj, streaming: boolean, incoming: IncomingHttpHeaders | undefined, signal: AbortSignal, includeUsage: boolean, tried?: TryTrace): Promise<Response> {
+function callUpstream(candidate: Candidate, body: Obj, streaming: boolean, incoming: IncomingHttpHeaders | undefined, signal: AbortSignal, includeUsage: boolean, tried?: TryTrace, search?: SearchKind): Promise<Response> {
   const { profile, secret } = candidate.resolved;
   const headers = makeUpstreamHeaders(profile, secret);
   let payload: Obj;
@@ -333,6 +412,7 @@ function callUpstream(candidate: Candidate, body: Obj, streaming: boolean, incom
     payload = { ...body, model: candidate.route.upstreamModelId };
     copyAnthropicHeaders(incoming, headers);
   } else payload = toProviderRequest(profile.apiFormat, body, candidate.route, streaming, includeUsage);
+  if (search) payload = withSearch(search, payload);
   const endpoint = buildEndpoint(profile, candidate.route, streaming);
   tried?.sent(endpoint, headers, payload);
   return fetch(endpoint, { method: "POST", headers, body: JSON.stringify(payload), redirect: "error", signal });

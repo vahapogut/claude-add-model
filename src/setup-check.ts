@@ -1,7 +1,7 @@
 // Says whether Model Bridge is ready for Claude Desktop and Claude Code, and what to fix.
 // Imports nothing from Electron, so the smoke check can run it; the app gathers the input.
 import type { ClaudeCodeConnection, ClaudeCodeJob } from "./claude-code";
-import type { ClaudeCodeModels, ModelRoute, RequestLogEntry } from "./config";
+import type { ApiFormat, ClaudeCodeModels, ModelRoute, RequestLogEntry } from "./config";
 
 export type CheckLevel = "ok" | "info" | "warn" | "fail";
 export type CheckGroup = "Gateway" | "Providers and models" | "Claude Code" | "Claude Desktop" | "Recent requests";
@@ -19,6 +19,9 @@ export interface ProviderState {
   /** "unreadable": a key is saved but cannot be decrypted on this computer. */
   key: "not-needed" | "saved" | "missing" | "unreadable";
   models: ModelRoute[];
+  apiFormat?: ApiFormat;
+  /** Model Bridge can have this provider search the web. */
+  canSearch?: boolean;
 }
 
 export interface SetupInput {
@@ -31,6 +34,8 @@ export interface SetupInput {
   claudeCode: ClaudeCodeConnection;
   /** Alias of the model chosen to describe images for models that cannot read them. */
   imageModel?: string | undefined;
+  /** Alias of the model chosen to run the web searches Claude Code asks for. */
+  searchModel?: string | undefined;
   /** Newest first, as the Requests page lists them. */
   logs: readonly RequestLogEntry[];
 }
@@ -95,7 +100,7 @@ function usableAliases(providers: readonly ProviderState[]): Set<string> {
 }
 const usable = (provider: ProviderState) => provider.enabled && (provider.key === "not-needed" || provider.key === "saved");
 
-function providerChecks({ providers, imageModel }: SetupInput): SetupCheck[] {
+function providerChecks({ providers, imageModel, searchModel }: SetupInput): SetupCheck[] {
   const group = "Providers and models" as const;
   const aliases = usableAliases(providers);
   const offering = providers.filter((provider) => usable(provider) && provider.models.some((model) => model.enabled));
@@ -130,6 +135,7 @@ function providerChecks({ providers, imageModel }: SetupInput): SetupCheck[] {
     else if (!chosen || chosen.readsImages === false) checks.push({ id: "image-model", group, level: "warn", title: `${imageModel} cannot describe images`,
       detail: `${imageModel} ${chosen ? "cannot read images itself" : "is missing, switched off, or its provider cannot be used"}, so images sent to ${blind} are left out. Choose another model ${where}`, action: "models" });
   }
+  checks.push(...searchChecks(providers, searchModel));
   return checks;
 }
 
@@ -205,6 +211,27 @@ function requestChecks({ logs }: SetupInput): SetupCheck[] {
 }
 
 function plural(count: number, word: string): string { return `${count} ${word}${count === 1 ? "" : "s"}`; }
+/** A chosen model runs every web search, so it must be able to; without one, models that cannot search get no search. */
+function searchChecks(providers: readonly ProviderState[], searchModel: string | undefined): SetupCheck[] {
+  const group = "Providers and models" as const;
+  const where = "under Search the web with on the Models page.";
+  const usableProviders = providers.filter(usable);
+  if (searchModel) {
+    const owner = usableProviders.find((provider) => provider.models.some((model) => model.enabled && model.desktopModelId === searchModel));
+    if (owner?.canSearch) return [];
+    return [{ id: "web-search", group, level: "warn", title: `${searchModel} cannot search the web`,
+      detail: `${owner ? `${searchModel}'s provider cannot search the web` : `${searchModel} is missing, switched off, or its provider cannot be used`}, so no web search is done. Choose another model ${where}`, action: "models" }];
+  }
+  // Anthropic-format endpoints get searches as they are, and may run them.
+  const cannot = usableProviders.filter((provider) => !provider.canSearch && provider.apiFormat !== "anthropic")
+    .flatMap((provider) => provider.models.filter((model) => model.enabled).map((model) => model.desktopModelId));
+  if (!cannot.length) return [];
+  // A long list of names makes a long title, so the title counts them.
+  const named = cannot.length > 3 ? plural(cannot.length, "model") : listNames(cannot);
+  return [{ id: "web-search", group, level: "info", title: `Web searches asked of ${named} are not done`,
+    detail: `${listNames(cannot)} cannot search the web, and no model is chosen to search for them. Choose one ${where}`, action: "models" }];
+}
+
 function listNames(names: readonly string[]): string { return names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`; }
 function sentence(text: string): string { return `${text.trim().replace(/\.+$/, "")}.`; }
 /** Local time as 2026-12-13 21:40. */

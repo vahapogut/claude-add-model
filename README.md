@@ -54,6 +54,7 @@ It is the sister project of [antigravity-add-model](https://github.com/vahapogut
 | **Connection test** | **Test** sends one short request to the model and shows the answer or the provider's error. |
 | **Per-model limits** | The Claude model it behaves like, the highest effort level, and whether a 1M-context variant is offered. An output token limit and a context window keep each request within what a smaller model accepts. |
 | **Images for models that cannot read them** | Switch off **Reads images** for a model that cannot read images, and choose one of your models under **Describe images with**. Each image sent to it is then described by that model, and the description goes in its place. With no model chosen, a note says the image was left out, so the provider does not answer with an error. |
+| **Web search for your models** | Claude Code's web search runs only on Anthropic's API. Choose one of your models whose provider can search (OpenAI with the Responses format, Anthropic, Google Gemini, or OpenRouter) under **Search the web with**, and Claude Code's searches run on it, with the pages it found as links. A model whose own provider can search does its own searches. Any other model answers that no search was done, instead of answering from memory. |
 | **Retries and fallbacks** | Network errors, rate limits, and server errors are retried. If a model keeps failing before it starts answering, up to three fallback models are tried in order, across providers. |
 | **Models for each Claude Code job** | Choose which of your models Claude Code uses for new sessions, subagents, background tasks, and when something asks for `sonnet`, `opus`, or `fable`. Requests for a model that no route answers are listed as **Not routed**. |
 | **Request settings** | Extra request headers, response timeout, and retry count for each provider. |
@@ -86,6 +87,10 @@ The app screenshots show demo data and are produced by `npm run e2e`, which driv
 **Describe images with**
 
 ![Models page with llava chosen under Describe images with, and DeepSeek R1 marked No images](assets/describe-images.png)
+
+**Search the web with**
+
+![Models page with Kimi K2 chosen under Search the web with](assets/web-search.png)
 
 **Usage and estimated cost**
 
@@ -244,6 +249,28 @@ When a request for that model holds images, Model Bridge first sends each image 
 - With no model chosen, or when the chosen model fails, each image is replaced by a note that says why, and the request still goes ahead. **Setup check** says when images are left out.
 - A description is text. Fine detail, layout, and small print can be lost.
 
+## Web search for your models
+
+When the model in Claude Code uses the **WebSearch** tool, Claude Code sends the search as a separate request to the same model, with Anthropic's web search tool. Only Anthropic's API runs that tool, and it cannot be translated to other formats, so a model on another provider would answer as if it had searched without searching.
+
+Model Bridge runs each such search with a provider's own search instead:
+
+| Provider | Search used |
+|---|---|
+| OpenRouter | The `openrouter:web_search` tool |
+| Google Gemini | Grounding with Google Search |
+| OpenAI, with the Responses format | The `web_search` tool |
+| Anthropic API | Anthropic's own web search tool |
+
+On the **Models** page, choose which of your models searches under **Search the web with**. With a model chosen, every search runs on it. With none chosen, a model from one of these providers runs its own searches.
+
+- The pages the provider names as its sources go back to Claude Code as search results, so Claude Code lists them as links.
+- Each search is a request of its own on the **Requests** page, marked **Searches the web for** the model that asked, and its tokens count in **Usage**. Providers charge for searches on top of tokens.
+- With no model chosen, a model that cannot search answers that no search was done and why, so the model in Claude Code does not answer from memory. **Setup check** names those models. A chosen model that fails, or cannot be used, gets the same kind of answer.
+- While no model is chosen, searches for other Anthropic-format endpoints, such as Z.AI or MiniMax, are sent as they are. Whether they search depends on the endpoint.
+- Domain limits that Claude Code sets for a search are not passed on.
+- Checked with Claude Code v2.1.345 on Windows, through the gateway against simulated providers: the search reached the chosen model, Claude Code passed the pages it named to its model as links, and with no model chosen its model was told that no search was done. No real provider's search was tried.
+
 ## See what a request contained
 
 When a model answers badly or fails, switch on **Keep contents** on the **Requests** page. Each request made while it is on gets a **View** button with four parts:
@@ -266,7 +293,7 @@ When something does not answer, open **Setup check**. It runs each time the page
 | Part | What it checks |
 |---|---|
 | Gateway | Whether the gateway runs and answers on `127.0.0.1:4317`, and whether the system keychain can protect keys. |
-| Providers and models | How many models clients can use, a provider that has no API key or whose saved key cannot be read on this computer, a fallback model that cannot be used, and models that cannot read images while no usable model describes them. |
+| Providers and models | How many models clients can use, a provider that has no API key or whose saved key cannot be read on this computer, a fallback model that cannot be used, models that cannot read images while no usable model describes them, and models that cannot search the web while no model searches for them, or a chosen one that cannot search. |
 | Claude Code | Whether its settings file can be read and points at Model Bridge with the current gateway key, whether the model chosen for each job can be used, and whether the file holds the models chosen here. |
 | Claude Desktop | Model Bridge cannot read Claude Desktop's settings, so it shows when the latest request from a client other than Claude Code CLI or IDE arrived. |
 | Recent requests | Requests for a model no route answers, and a provider whose latest request failed. |
@@ -285,7 +312,7 @@ A problem has a button that opens the page where it is fixed, or starts the gate
 
 ## Translation limits
 
-- Anthropic-only features have no equivalent in other formats: prompt-cache markers, server-side tools such as web search, and some media blocks are dropped. Use the Anthropic Messages format when they must pass through unchanged.
+- Anthropic-only features have no equivalent in other formats: prompt-cache markers, server-side tools, and some media blocks are dropped. Use the Anthropic Messages format when they must pass through unchanged. Claude Code's web search is handled on its own: see [Web search for your models](#web-search-for-your-models).
 - Loading tool definitions on demand works only with Anthropic's endpoints, so the export turns it off and every tool definition is sent up front.
 - Reasoning output from OpenAI-format and Gemini providers is shown as thinking only when Claude Desktop asks for thinking.
 - Token counts before a request are exact for the Anthropic format and estimated for the others. Counts after a request come from the provider when it reports them.
@@ -310,6 +337,7 @@ A preset is a starting point, not an allowlist. Any server that speaks one of th
 - The Claude Code CLI/IDE user settings file contains the gateway key in plain text while connected. Keep it private. **Disconnect** removes the key from that file.
 - With **Keep contents** on (it is off by default), the **Requests** page keeps the latest requests' prompts, files, and answers in memory until you switch it off, clear the list, or quit Model Bridge. They are never written to disk, and header values that carry keys are hidden.
 - With a model chosen under **Describe images with**, images sent to a model that cannot read them also go to the chosen model's provider. Descriptions are kept in memory only.
+- The words Claude Code searches for go to the provider of the model that runs the search, which searches with its own search service.
 - **Copy report** on the **Setup check** page replaces provider keys and the gateway key with `[redacted]`, and your home folder with `~`. The report still names your providers and models and quotes the latest error messages, so read it before you post it.
 - Usage totals are saved unencrypted in `usage.json` in the app's data folder. They hold dates, provider and model names, counts, and estimated cost, never prompts or answers. **Clear history** on the **Usage** page empties the file.
 - With **Check for a new version automatically** on (the default), Model Bridge asks GitHub's API for the latest release when it opens and once a day. The request carries no version, identifier, or data about your providers and usage; GitHub sees your IP address, as with any request. Nothing is downloaded or installed, and the link in the notice only ever opens this project's release pages. Turn the check off in **Settings**.

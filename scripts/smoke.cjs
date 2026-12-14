@@ -34,6 +34,16 @@ const upstream = http.createServer((req, res) => {
       if (body.model === "leaky") return json(401, { error: { message: `Invalid key: ${req.headers.authorization}` } });
       // Describes the image it was sent, naming the last characters of its data so each image's description can be told apart.
       if (body.model === "eye") return json(200, { id: "c2", choices: [{ message: { content: `A terminal that reads: npm ERR! missing script (${String(body.messages?.[0]?.content?.[0]?.image_url?.url ?? "").slice(-4)})` }, finish_reason: "stop" }], usage: { prompt_tokens: 600, completion_tokens: 40 } });
+      // OpenRouter searches when its server tool is sent; its citations come flat or nested, so both are given, and one twice.
+      if (body.model === "search-slow") return setTimeout(() => json(200, { id: "c6", choices: [{ message: { content: "late" }, finish_reason: "stop" }] }), 1500);
+      if (body.model === "search-plain") return json(200, { id: "c7", choices: [{ message: { content: "Nothing to cite." }, finish_reason: "stop" }], usage: { prompt_tokens: 900, completion_tokens: 4 } });
+      if (body.model === "search-garbled") { res.writeHead(200, { "content-type": "application/json" }); return res.end("<html>busy</html>"); }
+      if (body.model === "search-empty") return json(200, { id: "c5", choices: [{ message: { content: "" }, finish_reason: "stop" }], usage: { prompt_tokens: 900, completion_tokens: 0 } });
+      if ((body.tools || []).some((tool) => tool.type === "openrouter:web_search")) return json(200, { id: "c4", choices: [{ message: { content: "Model Bridge 0.3 came out this week.", annotations: [
+        { type: "url_citation", url_citation: { url: "https://example.com/release", title: "Release notes", start_index: 0, end_index: 10 } },
+        { type: "url_citation", url: "https://example.org/news", title: "News" },
+        { type: "url_citation", url_citation: { url: "https://example.com/release", title: "Release notes" } },
+        { type: "url_citation", url: "https://example.org/untitled" }] }, finish_reason: "stop" }], usage: { prompt_tokens: 900, completion_tokens: 60 } });
       if (body.model === "eye-empty") return json(200, { id: "c3", choices: [{ message: { content: "" }, finish_reason: "stop" }], usage: { prompt_tokens: 600, completion_tokens: 0 } });
       if (!body.stream) return json(200, { id: "c1", choices: [{ message: { content: "merhaba" }, finish_reason: "stop" }], usage: { prompt_tokens: 111, completion_tokens: 3, prompt_tokens_details: { cached_tokens: 100 } } });
       return sse([
@@ -47,10 +57,19 @@ const upstream = http.createServer((req, res) => {
         "data: [DONE]\n\n"
       ]);
     }
+    // Gemini searches with the google_search tool and names its sources in groundingMetadata.
+    if (req.url.startsWith("/gm/") && req.url.includes(":generateContent") && (body.tools || []).some((tool) => "google_search" in tool)) return json(200, {
+      candidates: [{ content: { parts: [{ text: "Gemini found the release." }] }, finishReason: "STOP", groundingMetadata: { webSearchQueries: ["model bridge release"], groundingChunks: [{ web: { uri: "https://vertexaisearch.example/redirect/1", title: "example.com" } }, { web: { uri: "https://vertexaisearch.example/redirect/2", title: "github.com" } }, { web: { uri: "https://vertexaisearch.example/redirect/3" } }] } }],
+      usageMetadata: { promptTokenCount: 50, candidatesTokenCount: 12 } });
     if (req.url.startsWith("/gm/")) return sse([
       data({ candidates: [{ content: { parts: [{ text: "planning", thought: true }] } }] }),
       data({ candidates: [{ content: { parts: [{ text: "Sure." }, { functionCall: { name: "Read", args: { file_path: "a.txt" } }, thoughtSignature: "SIG-123" }] }, finishReason: "STOP" }], usageMetadata: { promptTokenCount: 90, candidatesTokenCount: 7, thoughtsTokenCount: 3 } })
     ]);
+    // OpenAI Responses searches with the web_search tool and cites in the message's annotations.
+    if (req.url.startsWith("/rs/") && (body.tools || []).some((tool) => tool.type === "web_search")) return json(200, { id: "resp_s", status: "completed", output: [
+      { type: "web_search_call", id: "ws_1", status: "completed" },
+      { type: "message", role: "assistant", content: [{ type: "output_text", text: "Responses found it.", annotations: [{ type: "url_citation", url: "https://example.net/a", title: "A page", start_index: 0, end_index: 9 }] }] }],
+      usage: { input_tokens: 70, output_tokens: 8 } });
     if (req.url.startsWith("/rs/")) return sse([
       data({ type: "response.output_text.delta", delta: "Hi" }, "response.output_text.delta"),
       data({ type: "response.output_item.added", item: { type: "function_call", id: "fc_1", call_id: "call_9", name: "Read" } }, "response.output_item.added"),
@@ -59,6 +78,10 @@ const upstream = http.createServer((req, res) => {
     ]);
     if (req.url === "/an/v1/messages/count_tokens") return json(200, { input_tokens: 77 });
     if (req.url.startsWith("/an/")) {
+      // An Anthropic API model searches by itself and answers with its own result blocks.
+      if ((body.tools || []).some((tool) => String(tool.type).startsWith("web_search_")) && !body.stream && (body.tools || []).length === 1) return json(200, { id: "msg_s", type: "message", role: "assistant", model: body.model, stop_reason: "end_turn", stop_sequence: null,
+        content: [{ type: "server_tool_use", id: "srvtoolu_an", name: "web_search", input: { query: "model bridge release" } }, { type: "web_search_tool_result", tool_use_id: "srvtoolu_an", content: [{ type: "web_search_result", title: "Native", url: "https://example.com/native", encrypted_content: "enc", page_age: null }] }, { type: "text", text: "Anthropic searched." }],
+        usage: { input_tokens: 30, output_tokens: 9, server_tool_use: { web_search_requests: 1 } } });
       if (body.model === "an-err") return json(429, { type: "error", error: { type: "rate_limit_error", message: "slow down" } }, { "retry-after": "7" });
       return sse([
         data({ type: "message_start", message: { id: "msg_1", model: body.model, usage: { input_tokens: 21, cache_creation_input_tokens: 300, cache_read_input_tokens: 4000, output_tokens: 1 } } }, "message_start"),
@@ -111,7 +134,8 @@ const lastSeen = () => seen[seen.length - 1];
   const details = new Map();
   let inspecting = false;
   let imageModel;
-  const gateway = await startGateway({ port: GW, gatewayToken: TOKEN, profiles: () => profiles, inspect: () => inspecting, imageModel: () => imageModel, onLog: (entry, detail) => { logs.push(entry); if (detail) details.set(entry.id, detail); } });
+  let searchModel;
+  const gateway = await startGateway({ port: GW, gatewayToken: TOKEN, profiles: () => profiles, inspect: () => inspecting, imageModel: () => imageModel, searchModel: () => searchModel, onLog: (entry, detail) => { logs.push(entry); if (detail) details.set(entry.id, detail); } });
 
   await check("rejects a wrong gateway key and accepts x-api-key", async () => {
     assert.equal((await call("/v1/models", null, { authorization: "Bearer nope" })).status, 401);
@@ -512,6 +536,194 @@ const lastSeen = () => seen[seen.length - 1];
   profiles.splice(profiles.indexOf(vision[0]), vision.length);
   imageModel = undefined;
 
+  // ---------- web search for your models ----------
+  const searchers = [
+    { secret: "sk-or", profile: { id: "p10", providerId: "openrouter", label: "OpenRouter", apiFormat: "openai", auth: "bearer", enabled: true, maxRetries: 0, upstreamBaseUrl: `http://127.0.0.1:${UP}/oa/v1`,
+        models: [route("or-kimi", "kimi"), route("or-off", "kimi", { enabled: false }), route("or-down", "down"), route("or-empty", "search-empty"), route("or-slow", "search-slow"), route("or-plain", "search-plain"), route("or-garbled", "search-garbled")] } },
+    { secret: "g-key", profile: { id: "p11", providerId: "google", label: "Gemini search", apiFormat: "google", auth: "google-api-key", enabled: true, maxRetries: 0, upstreamBaseUrl: `http://127.0.0.1:${UP}/gm`, models: [route("gm-search", "gemini-3-pro")] } },
+    { secret: "r-key", profile: { id: "p12", providerId: "openai", label: "OpenAI search", apiFormat: "responses", auth: "bearer", enabled: true, maxRetries: 0, upstreamBaseUrl: `http://127.0.0.1:${UP}/rs/v1`, models: [route("rs-search", "gpt-5")] } },
+    { secret: "a-key", profile: { id: "p13", providerId: "anthropic", label: "Anthropic search", apiFormat: "anthropic", auth: "x-api-key", enabled: true, maxRetries: 0, upstreamBaseUrl: `http://127.0.0.1:${UP}/an`, models: [route("an-search", "claude-x")] } },
+    { secret: "z-key", profile: { id: "p14", providerId: "zai", label: "Z.AI", apiFormat: "anthropic", auth: "x-api-key", enabled: true, maxRetries: 0, upstreamBaseUrl: `http://127.0.0.1:${UP}/an`, models: [route("zai-glm", "glm-x")] } }
+  ];
+  profiles.push(...searchers);
+  // What Claude Code sends when its main model calls WebSearch: one request, to the same model, with only the search tool.
+  const searchRequest = (model, stream = true) => ({
+    model, stream, max_tokens: 128000, tool_choice: { type: "auto" },
+    system: [{ type: "text", text: "x-anthropic-billing-header: cc_version=2.1.345;" }, { type: "text", text: "You are a Claude agent, built on Anthropic's Claude Agent SDK." },
+      { type: "text", text: "You run a web search for another Claude model, which is waiting on the result and can search again. Search once, then reply with a brief summary of the results." }],
+    tools: [{ type: "web_search_20250305", name: "web_search", max_uses: 8 }],
+    messages: [{ role: "user", content: [{ type: "text", text: "Perform a web search for the query: model bridge release" }] }]
+  });
+  // Puts streamed blocks back together, as Claude Code reads them.
+  const streamedBlocks = (events) => {
+    const blocks = [];
+    for (const event of events) {
+      if (event.type === "content_block_start") blocks[event.index] = { ...event.content_block };
+      if (event.type !== "content_block_delta") continue;
+      const block = blocks[event.index];
+      if (event.delta.type === "text_delta") block.text += event.delta.text;
+      if (event.delta.type === "input_json_delta") block.json = (block.json ?? "") + event.delta.partial_json;
+    }
+    return blocks.map(({ json, ...block }) => (json === undefined ? block : { ...block, input: JSON.parse(json) }));
+  };
+
+  await check("web search: a search Claude Code asks of a model that cannot search is done by the model chosen to search, and its sources come back as links", async () => {
+    searchModel = "or-kimi";
+    const from = seen.length; const logged = logs.length;
+    const { status, events } = await call("/v1/messages", searchRequest("oa-plain"));
+    assert.equal(status, 200);
+    assert.deepEqual(modelsCalled(from), ["kimi"]);
+    const sent = lastSeen().body;
+    assert.deepEqual([sent.tools, "tool_choice" in sent, sent.stream, sent.max_tokens], [[{ type: "openrouter:web_search" }], false, false, 8192]);
+    assert.match(JSON.stringify(sent.messages), /Perform a web search for the query: model bridge release/);
+    assert.match(JSON.stringify(sent.messages), /Search once, then reply with a brief summary/);
+    const blocks = streamedBlocks(events);
+    assert.deepEqual(blocks.map((block) => block.type), ["server_tool_use", "web_search_tool_result", "text"]);
+    assert.deepEqual([blocks[0].name, blocks[0].input, blocks[1].tool_use_id], ["web_search", { query: "model bridge release" }, blocks[0].id]);
+    // Each source once, whether the provider nests its citation or not, and named by its address when it has no title.
+    assert.deepEqual(blocks[1].content.map((result) => [result.type, result.title, result.url]),
+      [["web_search_result", "Release notes", "https://example.com/release"], ["web_search_result", "News", "https://example.org/news"], ["web_search_result", "https://example.org/untitled", "https://example.org/untitled"]]);
+    assert.equal(blocks[2].text, "Model Bridge 0.3 came out this week.");
+    assert.equal(events.find((event) => event.type === "message_start").message.model, "oa-plain");
+    // Listed as a request by the model that searched, for the model that asked.
+    assert.deepEqual(logs.slice(logged).map((entry) => [entry.model, entry.provider, entry.upstreamModel, entry.searchedFor, entry.status, entry.inputTokens, entry.outputTokens, entry.stream]),
+      [["or-kimi", "OpenRouter", "kimi", "oa-plain", 200, 900, 60, true]]);
+  });
+  await check("web search: Gemini searches with Google Search, OpenAI with its web_search tool, and an Anthropic API model with its own search tool", async () => {
+    const cases = [
+      ["gm-search", { google_search: {} }, "Gemini found the release.", [["example.com", "https://vertexaisearch.example/redirect/1"], ["github.com", "https://vertexaisearch.example/redirect/2"], ["https://vertexaisearch.example/redirect/3", "https://vertexaisearch.example/redirect/3"]]],
+      ["rs-search", { type: "web_search" }, "Responses found it.", [["A page", "https://example.net/a"]]]
+    ];
+    for (const [chosen, tool, text, links] of cases) {
+      searchModel = chosen;
+      const { json } = await call("/v1/messages", searchRequest("oa-plain", false));
+      assert.deepEqual(lastSeen().body.tools, [tool], chosen);
+      assert.deepEqual(json.content.map((block) => block.type), ["server_tool_use", "web_search_tool_result", "text"], chosen);
+      assert.deepEqual(json.content[1].content.map((result) => [result.title, result.url]), links, chosen);
+      assert.deepEqual([json.content[2].text, json.model, json.role], [text, "oa-plain", "assistant"], chosen);
+    }
+    searchModel = "an-search";
+    const { json } = await call("/v1/messages", searchRequest("oa-plain", false));
+    const sent = lastSeen();
+    assert.deepEqual([sent.url, sent.body.model, sent.body.tools, sent.body.tool_choice, sent.body.max_tokens], ["/an/v1/messages", "claude-x", [{ type: "web_search_20250305", name: "web_search", max_uses: 8 }], { type: "auto" }, 8192]);
+    assert.deepEqual(json.content.map((block) => block.type), ["server_tool_use", "web_search_tool_result", "text"]);
+    assert.deepEqual([json.content[1].content[0].url, json.content[2].text, json.model], ["https://example.com/native", "Anthropic searched.", "oa-plain"]);
+    assert.deepEqual([logs[logs.length - 1].model, logs[logs.length - 1].inputTokens, logs[logs.length - 1].outputTokens], ["an-search", 30, 9]);
+  });
+  await check("web search: a model whose own provider can search does its own searches while no model is chosen", async () => {
+    searchModel = undefined;
+    const { events } = await call("/v1/messages", searchRequest("gm-pro"));
+    assert.deepEqual(lastSeen().body.tools, [{ google_search: {} }]);
+    assert.equal(streamedBlocks(events)[2].text, "Gemini found the release.");
+    assert.deepEqual([logs[logs.length - 1].model, logs[logs.length - 1].searchedFor], ["gm-pro", "gm-pro"]);
+  });
+  await check("web search: without a model to search, a model that cannot search answers that no search was done, instead of answering from memory", async () => {
+    searchModel = undefined;
+    const from = seen.length; const logged = logs.length;
+    const { status, events } = await call("/v1/messages", searchRequest("oa-plain"));
+    assert.equal(status, 200);
+    assert.equal(seen.length, from, "No provider is asked.");
+    const text = "No web search was done: oa-plain cannot search the web, and no model is chosen to search the web on Model Bridge's Models page.";
+    assert.deepEqual(streamedBlocks(events), [{ type: "text", text }]);
+    const entry = logs[logs.length - 1];
+    assert.deepEqual([logs.length - logged, entry.model, entry.provider, entry.searchedFor, entry.status, entry.attempts, entry.error], [1, "oa-plain", "Chat", "oa-plain", 200, 0, text]);
+  });
+  await check("web search: when the chosen model cannot search, the answer says why", async () => {
+    // Missing, switched off, and from a provider that cannot search.
+    for (const chosen of ["gone", "or-off", "zai-glm"]) {
+      searchModel = chosen;
+      const { json } = await call("/v1/messages", searchRequest("oa-plain", false));
+      assert.deepEqual(json.content, [{ type: "text", text: `No web search was done: ${chosen}, the model chosen to search the web, cannot be used.` }], chosen);
+    }
+    // A chosen model applies to every search, also those of a model that could search by itself.
+    const { json } = await call("/v1/messages", searchRequest("gm-pro", false));
+    assert.equal(json.content[0].text, "No web search was done: zai-glm, the model chosen to search the web, cannot be used.");
+    searchModel = "or-down";
+    let logged = logs.length;
+    assert.equal((await call("/v1/messages", searchRequest("oa-plain", false))).json.content[0].text, "No web search was done: or-down could not search (HTTP 500).");
+    assert.deepEqual(logs.slice(logged).map((entry) => [entry.model, entry.searchedFor, entry.status, entry.error]), [["or-down", "oa-plain", 500, "OpenRouter: boom"]]);
+    // An empty answer, and one that is not JSON, hold no results.
+    for (const chosen of ["or-empty", "or-garbled"]) {
+      searchModel = chosen;
+      logged = logs.length;
+      assert.equal((await call("/v1/messages", searchRequest("oa-plain", false))).json.content[0].text, `No web search was done: ${chosen} answered without results.`, chosen);
+      assert.deepEqual(logs.slice(logged).map((entry) => [entry.model, entry.searchedFor, entry.status, entry.error]), [[chosen, "oa-plain", 200, "The model answered without results."]], chosen);
+    }
+  });
+  await check("web search: an answer that names no sources comes back as its text alone", async () => {
+    searchModel = "or-plain";
+    const { json } = await call("/v1/messages", searchRequest("oa-plain", false));
+    assert.deepEqual(json.content, [{ type: "text", text: "Nothing to cite." }]);
+    assert.deepEqual([json.usage.input_tokens, json.usage.output_tokens, json.stop_reason], [900, 4, "end_turn"]);
+  });
+  await check("web search: with the inspector on, the search request, the provider's answer and the client's answer are kept", async () => {
+    searchModel = "or-kimi";
+    inspecting = true;
+    try { await call("/v1/messages", searchRequest("oa-plain")); } finally { inspecting = false; }
+    const detail = details.get(logs[logs.length - 1].id);
+    assert.match(detail.client, /^POST \/v1\/messages\n/);
+    assert.match(detail.sent, /^── or-kimi \(kimi\) on OpenRouter · HTTP 200 ──\nPOST http:\/\/127\.0\.0\.1:43992\/oa\/v1\/chat\/completions\n/);
+    assert.deepEqual(JSON.parse(detail.sent.slice(detail.sent.indexOf("\n\n") + 2)).tools, [{ type: "openrouter:web_search" }]);
+    assert.match(detail.received, /"Model Bridge 0\.3 came out this week\."/);
+    assert.match(detail.answer, /^HTTP 200\ncontent-type: text\/event-stream\n\n/);
+    assert.deepEqual(JSON.parse(detail.answer.slice(detail.answer.indexOf("\n\n") + 2)).content.map((block) => block.type), ["server_tool_use", "web_search_tool_result", "text"]);
+  });
+  await check("web search: a search whose client closes the request is listed as closed", async () => {
+    searchModel = "or-slow";
+    const logged = logs.length; const from = seen.length;
+    const until = async (done) => { for (let tries = 0; tries < 100 && !done(); tries++) await new Promise((resolve) => setTimeout(resolve, 20)); };
+    const closing = new AbortController();
+    const pending = fetch(`http://127.0.0.1:${GW}/v1/messages`, { method: "POST", signal: closing.signal, headers: { "content-type": "application/json", authorization: `Bearer ${TOKEN}` }, body: JSON.stringify(searchRequest("oa-plain", false)) }).catch(() => undefined);
+    await until(() => seen.length > from);
+    closing.abort(); await pending;
+    await until(() => logs.length > logged);
+    assert.deepEqual(logs.slice(logged).map((entry) => [entry.model, entry.searchedFor, entry.status, entry.error]), [["or-slow", "oa-plain", 499, "The client closed the request."]]);
+  });
+  await check("web search: an Anthropic-format model gets its searches as they are while no model is chosen, and a request that offers search among other tools is not a search", async () => {
+    searchModel = undefined;
+    const logged = logs.length;
+    assert.equal((await call("/v1/messages", searchRequest("zai-glm"))).status, 200);
+    const sent = lastSeen().body;
+    assert.deepEqual([sent.model, sent.stream, sent.max_tokens, sent.tools], ["glm-x", true, 128000, [{ type: "web_search_20250305", name: "web_search", max_uses: 8 }]]);
+    assert.equal("searchedFor" in logs[logs.length - 1], false);
+    searchModel = "or-kimi";
+    const from = seen.length;
+    assert.equal((await call("/v1/messages", request("oa-plain", false))).json.content[0].text, "merhaba");
+    assert.deepEqual(modelsCalled(from), ["plain"]);
+    assert.equal(logs.slice(logged).some((entry) => "searchedFor" in entry), false);
+  });
+  await check("web search: which providers can search, and the model chosen to search must be one of yours that can", () => {
+    const search = require(path.join(__dirname, "..", "dist", "web-search.js"));
+    const kinds = [
+      ["openrouter", "openai", "https://openrouter.ai/api/v1/chat/completions"], ["custom", "openai", "https://openrouter.ai/api/v1"], ["openrouter", "openai", "http://127.0.0.1:9/v1"],
+      ["google", "google", "https://generativelanguage.googleapis.com/v1beta"], ["openai", "responses", "https://api.openai.com/v1"], ["custom", "responses", "https://api.openai.com/v1/responses"],
+      ["anthropic", "anthropic", "https://api.anthropic.com/v1/messages"], ["wafer", "anthropic", "https://api.anthropic.com/v1"],
+      ["openai", "openai", "https://api.openai.com/v1/chat/completions"], ["zai", "anthropic", "https://api.z.ai/api/anthropic/v1/messages"], ["ollama", "openai", "http://localhost:11434/v1"],
+      ["custom", "responses", "http://localhost:1234/v1"], ["custom", "openai", "not a url"]
+    ].map(([providerId, apiFormat, upstreamBaseUrl]) => search.searchKind({ providerId, apiFormat, upstreamBaseUrl }));
+    assert.deepEqual(kinds, ["openrouter", "openrouter", "openrouter", "google", "responses", "responses", "anthropic", "anthropic", undefined, undefined, undefined, undefined, undefined]);
+    const choices = [
+      { providerId: "openrouter", apiFormat: "openai", upstreamBaseUrl: "https://openrouter.ai/api/v1", models: [route("kimi", "k")] },
+      { providerId: "ollama", apiFormat: "openai", upstreamBaseUrl: "http://localhost:11434/v1", models: [route("qwen", "q")] }
+    ];
+    assert.deepEqual([search.chooseSearchModel(" kimi ", choices), search.chooseSearchModel("", choices), search.chooseSearchModel(null, choices)], ["kimi", undefined, undefined]);
+    assert.throws(() => search.chooseSearchModel("gone", choices), /^Error: "gone" is not one of your models\.$/);
+    assert.throws(() => search.chooseSearchModel("qwen", choices), /^Error: qwen cannot search the web\. Models from OpenAI \(Responses format\), Anthropic, Google Gemini and OpenRouter can\.$/);
+    assert.throws(() => search.chooseSearchModel(42, choices), /^Error: The model that searches the web is invalid\.$/);
+    assert.deepEqual([search.isSearchRequest(searchRequest("x")), search.isSearchRequest(request("x", false)), search.isSearchRequest({ tools: [] }), search.isSearchRequest({})], [true, false, false, false]);
+    assert.deepEqual([search.searchQuery(searchRequest("x")), search.searchQuery({ messages: [{ role: "user", content: "cats near me" }] }), search.searchQuery({})], ["model bridge release", "cats near me", ""]);
+    // The search model gets no client tools, one complete answer, and a brief one; only the Anthropic API keeps the search tool.
+    const asked = { ...searchRequest("x"), max_tokens: 1000 };
+    const plain = search.searchBody(asked, "m", "google");
+    assert.deepEqual([plain.model, plain.stream, plain.max_tokens, "tools" in plain, "tool_choice" in plain, plain.messages], ["m", false, 1000, false, false, asked.messages]);
+    assert.equal(search.searchBody({ messages: [] }, "m", "openrouter").max_tokens, 8192);
+    const native = search.searchBody(asked, "m", "anthropic");
+    assert.deepEqual([native.tools, native.tool_choice], [asked.tools, { type: "auto" }]);
+    assert.equal("tool_choice" in search.searchBody({ tools: asked.tools, messages: [] }, "m", "anthropic"), false);
+  });
+  profiles.splice(profiles.indexOf(searchers[0]), searchers.length);
+  searchModel = undefined;
+
   // ---------- usage and cost on each logged request ----------
   await check("usage: a request logs cached tokens and an estimated cost from the model's prices", async () => {
     await call("/v1/messages", request("oa-plain", false));
@@ -823,8 +1035,8 @@ const lastSeen = () => seen[seen.length - 1];
     gateway: { running: true, error: "", health: { ok: true, models: 3 } },
     keyStorage: { available: true, message: "" },
     providers: [
-      { id: "a", label: "Ollama", enabled: true, key: "not-needed", models: [model("qwen"), model("phi", { fallbacks: ["qwen"] })] },
-      { id: "b", label: "OpenRouter", enabled: true, key: "saved", models: [model("kimi")] },
+      { id: "a", label: "Ollama", enabled: true, key: "not-needed", apiFormat: "openai", models: [model("qwen"), model("phi", { fallbacks: ["qwen"] })] },
+      { id: "b", label: "OpenRouter", enabled: true, key: "saved", apiFormat: "openai", canSearch: true, models: [model("kimi")] },
       { id: "c", label: "Off", enabled: false, key: "missing", models: [model("off-model")] }
     ],
     claudeCodeModels: { main: "kimi", haiku: "qwen" },
@@ -838,7 +1050,7 @@ const lastSeen = () => seen[seen.length - 1];
   const problems = (result) => result.checks.filter((item) => item.level === "warn" || item.level === "fail").map((item) => `${item.level} ${item.id}`);
 
   await check("setup check: with everything in order it is Ready, and each part says so", () => {
-    const result = runCheck();
+    const result = runCheck({ searchModel: "kimi" });
     assert.equal(result.overall, "ready");
     assert.deepEqual(result.checks.map((item) => `${item.group} | ${item.id} | ${item.level}`), [
       "Gateway | gateway | ok", "Gateway | key-storage | ok", "Providers and models | models | ok", "Claude Code | claude-code | ok", "Claude Desktop | desktop | info", "Recent requests | recent-ok | ok"]);
@@ -907,6 +1119,32 @@ const lastSeen = () => seen[seen.length - 1];
     // While every usable model reads images, the choice does not matter and nothing is said.
     assert.equal(checkOf(runCheck({ imageModel: "gone" }), "image-model"), undefined);
     assert.equal(checkOf(runCheck(), "image-model"), undefined);
+  });
+  await check("setup check: models that cannot search the web are noted while no model searches for them, and a chosen model that cannot search is a problem", () => {
+    const providers = [
+      { id: "a", label: "Ollama", enabled: true, key: "not-needed", apiFormat: "openai", models: [model("qwen"), model("phi"), model("idle", { enabled: false })] },
+      { id: "b", label: "OpenRouter", enabled: true, key: "saved", apiFormat: "openai", canSearch: true, models: [model("kimi")] },
+      { id: "c", label: "Z.AI", enabled: true, key: "saved", apiFormat: "anthropic", models: [model("glm")] },
+      { id: "d", label: "Off", enabled: false, key: "saved", apiFormat: "openai", canSearch: true, models: [model("off-search")] }
+    ];
+    const base = { providers, claudeCodeModels: {}, claudeCode: { state: "missing" } };
+    const unset = runCheck(base);
+    const note = checkOf(unset, "web-search");
+    assert.deepEqual([unset.overall, note.group, note.level, note.title, note.action], ["ready", "Providers and models", "info", "Web searches asked of qwen and phi are not done", "models"]);
+    assert.equal(note.detail, "qwen and phi cannot search the web, and no model is chosen to search for them. Choose one under Search the web with on the Models page.");
+    assert.equal(checkOf(runCheck({ ...base, searchModel: "kimi" }), "web-search"), undefined, "a usable model that can search needs no note");
+    for (const chosen of ["idle", "gone", "off-search", "qwen", "glm"]) {
+      const result = runCheck({ ...base, searchModel: chosen });
+      const item = checkOf(result, "web-search");
+      assert.deepEqual([result.overall, item.level, item.title, item.action], ["partly", "warn", `${chosen} cannot search the web`, "models"], chosen);
+    }
+    assert.equal(checkOf(runCheck({ ...base, searchModel: "gone" }), "web-search").detail, "gone is missing, switched off, or its provider cannot be used, so no web search is done. Choose another model under Search the web with on the Models page.");
+    assert.equal(checkOf(runCheck({ ...base, searchModel: "qwen" }), "web-search").detail, "qwen's provider cannot search the web, so no web search is done. Choose another model under Search the web with on the Models page.");
+    // Models that search by themselves, and Anthropic-format models that get their searches as they are, need no model to search for them.
+    assert.equal(checkOf(runCheck({ ...base, providers: providers.slice(1) }), "web-search"), undefined);
+    // Many names make a long title, so it counts them; the detail still names each.
+    const many = checkOf(runCheck({ ...base, providers: [{ id: "m", label: "LM Studio", enabled: true, key: "not-needed", apiFormat: "openai", models: ["a", "b", "c", "d"].map((alias) => model(alias)) }] }), "web-search");
+    assert.deepEqual([many.title, many.detail], ["Web searches asked of 4 models are not done", "a, b, c and d cannot search the web, and no model is chosen to search for them. Choose one under Search the web with on the Models page."]);
   });
   await check("setup check: a fallback that cannot be used is named, and so is each one", () => {
     const providers = [

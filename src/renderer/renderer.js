@@ -176,6 +176,7 @@ function requestRow(entry, full) {
   const tone = entry.status === 499 ? "muted" : failed(entry) ? "red" : "green";
   const notes = [];
   if (entry.describedFor) notes.push(`Describes an image for ${entry.describedFor}`);
+  if (entry.searchedFor && entry.attempts) notes.push(entry.searchedFor === entry.model ? "Searches the web" : `Searches the web for ${entry.searchedFor}`);
   if (entry.fallbackFrom) notes.push(`Answered in place of ${entry.fallbackFrom}`);
   if (entry.imagesDescribed) notes.push(`${plural(entry.imagesDescribed, "image")} described`);
   if (entry.imagesLeftOut) notes.push(`${plural(entry.imagesLeftOut, "image")} left out`);
@@ -271,8 +272,26 @@ async function saveImageModel() {
   } finally { renderImageModel(); }
 }
 
+/** Offers the models clients can use whose provider can search, keeping a saved choice that is no longer one of them. */
+function renderSearchModel() {
+  const alias = state.settings.searchModel || "";
+  const offered = listedModels().filter(({ profile }) => profile.canSearch);
+  const options = [h("option", { value: "", text: "Not set" }), ...offered.map(({ model }) => h("option", { value: model.desktopModelId, text: model.displayName ? `${model.displayName} (${model.desktopModelId})` : model.desktopModelId }))];
+  if (alias && !offered.some(({ model }) => model.desktopModelId === alias)) options.push(h("option", { value: alias, text: `${alias} (cannot be used)` }));
+  $("search-model").replaceChildren(...options);
+  $("search-model").value = alias;
+}
+async function saveSearchModel() {
+  const alias = $("search-model").value;
+  try {
+    state.settings = await api.setSearchModel(alias);
+    notify(alias ? `${alias} runs the web searches Claude Code asks for.` : "No model is chosen to search the web: models that cannot search answer that no search was done.");
+  } finally { renderSearchModel(); }
+}
+
 function renderModels() {
   renderImageModel();
+  renderSearchModel();
   const host = $("model-groups"); host.replaceChildren();
   if (!state.profiles.length) {
     host.append(h("div", { class: "empty-state" }, h("p", { text: "No providers yet" }), h("span", { class: "sub", text: "Add a provider, then add or fetch its models." }), button("Add provider", () => openProviderModal(), { primary: true })));
@@ -710,6 +729,7 @@ $("configure-claude-code").addEventListener("click", guard(configureClaudeCode))
 $("disconnect-claude-code").addEventListener("click", guard(disconnectClaudeCode));
 for (const input of [...document.querySelectorAll("[data-job]"), $("cc-all-subagents")]) input.addEventListener("change", guard(saveJobs));
 $("image-model").addEventListener("change", guard(saveImageModel));
+$("search-model").addEventListener("change", guard(saveSearchModel));
 $("open-claude-code-docs").addEventListener("click", () => api.openClaudeCodeDocs());
 $("check-refresh").addEventListener("click", guard(runSetupCheck));
 $("check-copy").addEventListener("click", guard(copySetupReport));

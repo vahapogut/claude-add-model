@@ -313,8 +313,14 @@ export function emitCompleteAsStream(message: Obj, emit: Emit): void {
   emit("message_start", { type: "message_start", message: { ...message, content: [], stop_reason: null } });
   let index = 0;
   for (const blockValue of array(message.content)) {
-    const block = asObj(blockValue); const tool = block.type === "tool_use";
-    emit("content_block_start", { type: "content_block_start", index, content_block: tool ? { type: "tool_use", id: block.id, name: block.name, input: {} } : { type: "text", text: "" } });
+    const block = asObj(blockValue); const tool = block.type === "tool_use" || block.type === "server_tool_use";
+    // Search results come whole, as the Anthropic API streams them.
+    if (block.type === "web_search_tool_result") {
+      emit("content_block_start", { type: "content_block_start", index, content_block: block });
+      emit("content_block_stop", { type: "content_block_stop", index }); index++;
+      continue;
+    }
+    emit("content_block_start", { type: "content_block_start", index, content_block: tool ? { type: block.type, id: block.id, name: block.name, input: {} } : { type: "text", text: "" } });
     emit("content_block_delta", { type: "content_block_delta", index, delta: tool ? { type: "input_json_delta", partial_json: JSON.stringify(block.input ?? {}) } : { type: "text_delta", text: str(block.text) } });
     emit("content_block_stop", { type: "content_block_stop", index }); index++;
   }
