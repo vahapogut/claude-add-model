@@ -371,6 +371,11 @@
         <label class="setting"><span class="switch"><input type="checkbox" data-setting="autoStartGateway" /><span class="switch-track"></span></span><span class="setting-copy"><b>Start the gateway when Model Bridge opens</b></span></label>
         <label class="setting"><span class="switch"><input type="checkbox" data-setting="minimizeToTray" /><span class="switch-track"></span></span><span class="setting-copy"><b>Keep running in the tray when the window is closed</b><small>Applies while the gateway is running. Quit from the tray icon.</small></span></label>
         <label class="setting"><span class="switch"><input type="checkbox" data-setting="launchAtLogin" /><span class="switch-track"></span></span><span class="setting-copy"><b>Open Model Bridge when you sign in</b><small id="login-hint">It opens in the tray.</small></span></label>
+        <div class="setting-field form-group">
+          <label for="gateway-port">Gateway port</label>
+          <div class="port-field"><input id="gateway-port" type="number" min="1024" max="65535" step="1" placeholder="4317" /><button class="btn" id="gateway-port-save" type="button">Change port</button></div>
+          <div class="hint">Claude Desktop and Claude Code reach the gateway at http://127.0.0.1 on this port. When you change it, Model Bridge points Claude Code at the new port if it is connected. Claude Desktop needs its configuration exported and imported again.</div>
+        </div>
       </div>
       <div class="form-section">
         <div class="section-head"><div><h3>When a model fails</h3><p>How long to wait for a provider, and how many times to retry it, is set in the provider's window.</p></div></div>

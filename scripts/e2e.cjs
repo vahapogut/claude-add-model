@@ -951,6 +951,135 @@ async function run() {
       await page("location.reload();"); await wait(900);
     }
   });
+  // ---------- gateway port ----------
+  const MOVED = 43996, BUSY = 43997;
+  const healthOn = async (port) => { try { return (await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(2000) })).ok; } catch { return false; } };
+  // Another program on the port: it takes connections and closes them at once, so nothing waits on it.
+  const occupy = (port) => new Promise((resolve, reject) => { const server = require("node:net").createServer((socket) => socket.destroy()); server.once("error", reject); server.listen(port, "127.0.0.1", () => resolve(server)); });
+  const release_ = (server) => new Promise((resolve) => server.close(() => resolve()));
+  const setPort = async (value, { enter = false } = {}) => {
+    await page(`const input = document.getElementById('gateway-port'); input.value = ${JSON.stringify(String(value))};`);
+    if (enter) await page("document.getElementById('gateway-port').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));");
+    else await click("#gateway-port-save");
+  };
+  const toastIs = (message) => until(`document.getElementById('toast').textContent === ${JSON.stringify(message)}`, `the message "${message}"`);
+  const codeFile = () => fs.existsSync(claudeCodeSettings) ? fs.readFileSync(claudeCodeSettings, "utf8") : undefined;
+  const backups = () => fs.readdirSync(path.dirname(claudeCodeSettings)).filter((name) => name.startsWith("settings.model-bridge-backup-")).length;
+  const blockers = [];
+  await check("Settings shows the gateway port, a port outside 1024 to 65535 is refused, and the same port changes nothing", async () => {
+    await tab("settings");
+    assert.equal(await page("return document.getElementById('gateway-port').value;"), "4317");
+    await setPort(80);
+    await toastStarts("Choose a port from 1024 to 65535.");
+    assert.equal(savedSetting("gatewayPort"), 4317);
+    await setPort(GATEWAY);
+    await toastIs(`The gateway already uses port ${GATEWAY}.`);
+    assert.deepEqual([await healthOn(GATEWAY), await text("#status-text")], [true, "Running"]);
+  });
+  await check("changing the port moves the gateway, Claude Code's settings and the next Claude Desktop export to it", async () => {
+    await page("await window.modelBridge.configureClaudeCode();");
+    const before = backups();
+    await tab("settings");
+    await setPort(MOVED);
+    await toastStarts(`The gateway now listens on port ${MOVED}.`);
+    assert.equal(await text("#toast"), `The gateway now listens on port ${MOVED}. Claude Code's settings point at it now. Export the Claude Desktop configuration and import it again, so Claude Desktop uses the new port.`);
+    assert.deepEqual([await healthOn(MOVED), await healthOn(GATEWAY)], [true, false]);
+    assert.equal(savedSetting("gatewayPort"), MOVED);
+    assert.equal(codeEnv().ANTHROPIC_BASE_URL, `http://127.0.0.1:${MOVED}`);
+    assert.equal(codeEnv().ANTHROPIC_AUTH_TOKEN, token);
+    assert.equal(backups(), before, "no copy of a file that holds the gateway key");
+    assert.match(await text("#status-sub"), new RegExp(`on 127\\.0\\.0\\.1:${MOVED}$`));
+    assert.equal(await text("#dash-gateway-sub"), `http://127.0.0.1:${MOVED}`);
+    const models = await fetch(`http://127.0.0.1:${MOVED}/v1/models`, { headers: { authorization: `Bearer ${token}` } });
+    assert.equal(models.status, 200);
+    const target = path.join(dataDir, "export-moved.json");
+    dialog.showSaveDialog = async () => ({ canceled: false, filePath: target });
+    await tab("desktop");
+    await click("#export-config"); await wait(700);
+    assert.equal(JSON.parse(fs.readFileSync(target, "utf8")).inferenceGatewayBaseUrl, `http://127.0.0.1:${MOVED}`);
+    await tab("check");
+    await recheck();
+    assert.match(await page("return document.querySelector('#check-groups [data-check=gateway] .sc-detail').textContent;"), new RegExp(`^http://127\\.0\\.0\\.1:${MOVED} answers, with \\d+ models\\.$`));
+    assert.equal(await page("return document.querySelector('#check-groups [data-check=claude-code] .sc-title').textContent;"), "Claude Code is connected");
+  });
+  await check("a port another program listens on is refused, and the gateway stays where it was", async () => {
+    blockers.push(await occupy(BUSY));
+    await tab("settings");
+    await setPort(BUSY);
+    await toastStarts(`Port ${BUSY} is already in use`);
+    assert.match(await text("#toast"), new RegExp(`^Port ${BUSY} is already in use by another program\\. Choose another port, such as \\d+\\.$`));
+    assert.equal(savedSetting("gatewayPort"), MOVED);
+    assert.equal(await healthOn(MOVED), true);
+    assert.equal(codeEnv().ANTHROPIC_BASE_URL, `http://127.0.0.1:${MOVED}`);
+    assert.equal(await page("return document.getElementById('gateway-port').value;"), String(MOVED), "the field shows the port in use again");
+  });
+  await check("a port taken when the gateway starts is named with a free one, the setup check opens Settings, and changing the port starts it", async () => {
+    try {
+      await click("#toggle-gateway");
+      await until("document.getElementById('status-text').textContent === 'Stopped'", "the gateway to stop");
+      blockers.push(await occupy(MOVED));
+      await click("#toggle-gateway");
+      await until("document.getElementById('status-text').textContent === 'Could not start'", "the gateway to fail to start");
+      const error = await text("#dash-gateway-sub");
+      const match = error.match(new RegExp(`^Port ${MOVED} is already in use by another program\\. Choose another port in Settings, such as (\\d+)\\.$`));
+      assert.ok(match, error);
+      const free = Number(match[1]);
+      assert.notEqual(free, BUSY);
+      await tab("check");
+      await recheck();
+      const fix = "#check-groups [data-check=gateway] [data-action=fix]";
+      assert.equal(await text(fix), "Open Settings");
+      await click(fix);
+      assert.equal(await page("return document.querySelector('.nav-item.active').dataset.tab;"), "settings");
+      await setPort(BUSY);
+      await toastStarts(`Port ${BUSY} is already in use`);
+      assert.deepEqual([await text("#status-text"), savedSetting("gatewayPort")], ["Could not start", MOVED], "a taken port is refused while the gateway is stopped too");
+      await setPort(free);
+      await until("document.getElementById('status-text').textContent === 'Running'", "the gateway to start on the new port");
+      assert.equal(await healthOn(free), true);
+      assert.equal(codeEnv().ANTHROPIC_BASE_URL, `http://127.0.0.1:${free}`);
+      await toastStarts(`The gateway now listens on port ${free}.`);
+    } finally {
+      for (const server of blockers.splice(0)) await release_(server);
+    }
+  });
+  await check("a gateway you stopped stays stopped when its port changes, and starts on the new port", async () => {
+    const appState = () => page("return window.modelBridge.getState();");
+    try {
+      if (!(await appState()).isRunning) { await click("#toggle-gateway"); await until("document.getElementById('status-text').textContent === 'Running'", "the gateway to start"); }
+      await click("#toggle-gateway");
+      await until("document.getElementById('status-text').textContent === 'Stopped'", "the gateway to stop");
+      await tab("check");
+      await recheck();
+      assert.equal(await text("#check-groups [data-check=gateway] [data-action=fix]"), "Start gateway", "a gateway you stopped is started from the setup check, even after its port was taken once");
+      await tab("settings");
+      await setPort(GATEWAY, { enter: true });
+      await toastStarts(`The gateway will listen on port ${GATEWAY} when it starts.`);
+      assert.deepEqual([await text("#status-text"), await healthOn(GATEWAY), savedSetting("gatewayPort")], ["Stopped", false, GATEWAY]);
+      assert.equal(codeEnv().ANTHROPIC_BASE_URL, `http://127.0.0.1:${GATEWAY}`, "Claude Code follows while the gateway is stopped too");
+      await click("#toggle-gateway");
+      await until("document.getElementById('status-text').textContent === 'Running'", "the gateway to start");
+      assert.equal(await healthOn(GATEWAY), true);
+    } finally {
+      if ((await appState()).port !== GATEWAY) { await tab("settings"); await setPort(GATEWAY); await wait(500); }
+      if (!(await appState()).isRunning) { await click("#toggle-gateway"); await wait(500); }
+      await page("await window.modelBridge.disconnectClaudeCode();");
+    }
+    assert.deepEqual([await healthOn(GATEWAY), savedSetting("gatewayPort")], [true, GATEWAY]);
+  });
+  await check("with Claude Code not connected, changing the port leaves its settings file alone", async () => {
+    const before = codeFile();
+    const moved = (port) => `The gateway now listens on port ${port}. Export the Claude Desktop configuration and import it again, so Claude Desktop uses the new port.`;
+    try {
+      await tab("settings");
+      await setPort(MOVED);
+      await toastIs(moved(MOVED));
+      assert.deepEqual([await healthOn(MOVED), codeFile() === before], [true, true]);
+    } finally {
+      if ((await page("return window.modelBridge.getState();")).port !== GATEWAY) { await setPort(GATEWAY); await toastIs(moved(GATEWAY)); }
+    }
+    assert.deepEqual([await healthOn(GATEWAY), savedSetting("gatewayPort"), codeFile() === before], [true, GATEWAY, true]);
+  });
   await check("a newer release shows a notice with a link to its page", async () => {
     release.tag = "v99.1.0";
     await tab("settings"); await click("#check-update");

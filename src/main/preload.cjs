@@ -22,6 +22,7 @@ contextBridge.exposeInMainWorld("modelBridge", {
   deleteProfile: (id) => call("profile:delete", id),
   startGateway: () => call("gateway:start"),
   stopGateway: () => call("gateway:stop"),
+  setGatewayPort: (port) => call("gateway:set-port", port),
   exportConfig: () => call("config:export"),
   exportProviders: () => call("providers:export"),
   importProviders: () => call("providers:import"),

@@ -40,6 +40,7 @@ Model Bridge आपके कंप्यूटर पर गेटवे चल
 | आपके मॉडलों के लिए वेब सर्च | Claude Code का वेब सर्च केवल Anthropic के API पर चलता है। **Search the web with** में अपना ऐसा मॉडल चुनें जिसका प्रदाता सर्च कर सकता है (Responses फ़ॉर्मेट के साथ OpenAI, Anthropic, Google Gemini या OpenRouter), तो Claude Code के सर्च उसी पर चलेंगे और मिले हुए पेज लिंक के रूप में लौटेंगे। जिस मॉडल का अपना प्रदाता सर्च कर सकता है, वह खुद सर्च करता है। बाकी मॉडल याद से जवाब देने के बजाय बताते हैं कि कोई सर्च नहीं हुआ। |
 | retry और fallback | नेटवर्क, rate-limit और server त्रुटियों पर retry; उत्तर शुरू होने से पहले अधिकतम तीन fallback मॉडल आज़माए जा सकते हैं। retry के बाद भी विफल होने वाला मॉडल एक मिनट के लिए अलग रखा जाता है, फिर विफल होने पर अधिक समय के लिए, ताकि उसके fallback उसका इंतज़ार किए बिना उत्तर दें। **Use again** यह समय पहले खत्म करता है, और इसे **Settings** में बंद किया जा सकता है। |
 | Claude Code के हर काम के लिए मॉडल | चुनें कि Claude Code नए sessions, subagents, background कामों और `sonnet`, `opus` या `fable` माँगे जाने पर आपके किस मॉडल का उपयोग करे। जिस मॉडल को कोई route नहीं संभालता, उसके अनुरोध **Requests** में **Not routed** के रूप में दिखते हैं। |
+| गेटवे पोर्ट | गेटवे पोर्ट 4317 पर सुनता है, जब तक आप **Settings** में कोई दूसरा पोर्ट न चुनें, जैसे जब 4317 कोई दूसरा प्रोग्राम इस्तेमाल कर रहा हो। Claude Code की settings तुरंत नए पोर्ट पर चली जाती हैं; Claude Desktop के लिए configuration फिर से export और import करनी होती है। गेटवे शुरू होते समय पोर्ट व्यस्त हो तो Model Bridge यह बताता है और एक खाली पोर्ट सुझाता है। |
 | अनुरोध डैशबोर्ड | अनुरोध, token, अवधि और त्रुटियाँ दिखाता है; हाल के 300 अनुरोध केवल memory में रहते हैं। |
 | अनुरोध inspector | **Requests** पेज पर **Keep contents** चालू करके देखें कि किसी अनुरोध में क्या था: client का अनुरोध, अनुवाद के बाद हर आज़माए गए मॉडल को भेजा गया अनुरोध, provider का उत्तर और client को मिला उत्तर (stream एक संदेश के रूप में)। यह default रूप से बंद है और केवल memory में रहता है। keys छिपाई जाती हैं और base64 data हटा दिया जाता है। |
 | सेटअप जाँच | एक पेज बताता है कि Model Bridge **Ready**, **Partly ready** या **Not ready** है। यह gateway, key storage, हर provider की key, fallback मॉडल, Claude Code की settings file और हाल के अनुरोध जाँचता है। हर समस्या के साथ एक बटन है जो उसे ठीक करने वाला पेज खोलता है। **Copy report** बिना किसी key के परिणाम कॉपी करता है, और **Test every model** हर मॉडल को एक छोटा अनुरोध भेजता है। |
@@ -108,7 +109,7 @@ npm run dev
 
 ## सुरक्षा
 
-- गेटवे केवल `127.0.0.1:4317` पर सुनता है और local token माँगता है।
+- गेटवे केवल `127.0.0.1` पर सुनता है, पोर्ट 4317 पर जब तक आप इसे **Settings** में न बदलें, और local token माँगता है।
 - प्रदाता और गेटवे keys Electron `safeStorage` से operating system के सुरक्षित keychain में encrypt होती हैं। Linux में GNOME Keyring, KWallet या compatible Secret Service ज़रूरी है; असुरक्षित fallback स्वीकार नहीं होता।
 - Remote providers को HTTPS चाहिए; HTTP केवल Ollama जैसी local सेवाओं के लिए है।
 - Export की गई फ़ाइल में gateway token होता है। इसे सार्वजनिक न करें।

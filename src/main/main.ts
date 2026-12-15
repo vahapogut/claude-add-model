@@ -4,7 +4,7 @@ import { randomBytes } from "node:crypto";
 import { basename, isAbsolute, join } from "node:path";
 import { APP_VERSION, DEFAULT_SETTINGS, type AppSettings, type ClaudeCodeModels, type RequestLogEntry, type ResolvedProfile } from "../config";
 import { desktopGatewayModelId, discoverProviderModels, listCandidates, probeRoute, startGateway, type GatewayHandle } from "../gateway";
-import { deleteProfile, getProfileWithSecret, importProviders, publicProfile, readSettings, readStore, resolveEnabledProfiles, saveProfile, setProfileEnabled, writeClaudeCodeModels, writeImageModel, writeSearchModel, writeSettings } from "./store";
+import { deleteProfile, getProfileWithSecret, importProviders, publicProfile, readSettings, readStore, resolveEnabledProfiles, saveProfile, setProfileEnabled, writeClaudeCodeModels, writeGatewayPort, writeImageModel, writeSearchModel, writeSettings } from "./store";
 import { secureStorageAvailable, secureStorageUnavailableMessage } from "./secure-storage";
 import { PROVIDERS } from "../providers";
 import { claudeCodeStatus, connectClaudeCode, disconnectClaudeCode, parseClaudeCodeModels, readClaudeCodeConnection, type ClaudeCodeTarget } from "../claude-code";
@@ -16,8 +16,8 @@ import { redactChecks, runSetupCheck, setupReport, type ProviderState, type Setu
 import { chooseImageModel } from "../images";
 import { chooseSearchModel, searchKind } from "../web-search";
 import { Cooldowns } from "../cooldown";
+import { findFreePort, parseGatewayPort, portIsFree } from "../port";
 
-const GATEWAY_PORT = 4317;
 const MAX_LOG_ENTRIES = 300;
 const MAX_PROVIDER_LIST_BYTES = 2 * 1024 * 1024;
 const CONFIG_DOCS = "https://claude.com/docs/third-party/claude-desktop/in-app-configuration";
@@ -47,6 +47,8 @@ const updates = new UpdateChecker({
   ...(process.env.MODEL_BRIDGE_UPDATE_URL ? { url: process.env.MODEL_BRIDGE_UPDATE_URL } : {})
 });
 let gatewayError = "";
+/** The gateway could not start because another program listens on its port. */
+let gatewayPortInUse = false;
 let isQuitting = false;
 let icon: NativeImage | null = null;
 
@@ -131,7 +133,7 @@ function createTray(): void {
 
 function refreshTray(): void {
   if (!tray) return;
-  tray.setToolTip(gateway ? `Model Bridge · gateway on 127.0.0.1:${GATEWAY_PORT}` : "Model Bridge · gateway stopped");
+  tray.setToolTip(gateway ? `Model Bridge · gateway on 127.0.0.1:${settings.gatewayPort}` : "Model Bridge · gateway stopped");
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: "Open Model Bridge", click: showWindow },
     { label: gateway ? "Stop gateway" : "Start gateway", click: () => { void (gateway ? stopActiveGateway() : startGatewayNow()).catch(() => undefined); } },
@@ -201,16 +203,60 @@ function quoteDesktopExecArgument(value: string): string {
   return `"${value.replace(/([\\"`$])/g, "\\$1")}"`;
 }
 
+/** The address Claude Desktop and Claude Code send their requests to. */
+function gatewayAddress(port = settings.gatewayPort): string { return `http://127.0.0.1:${port}`; }
+
+async function launchGateway(port: number): Promise<GatewayHandle> {
+  return startGateway({ port, gatewayToken: await getLocalGatewayState(), profiles: () => activeProfiles, inspect: () => settings.inspectRequests, imageModel: () => settings.imageModel, searchModel: () => settings.searchModel, cooldowns: () => settings.setAsideFailingModels ? cooldowns : undefined, onLog: pushLog });
+}
+
 async function startGatewayNow(): Promise<void> {
   if (gateway) return;
+  const port = settings.gatewayPort;
   try {
     activeProfiles = await resolveEnabledProfiles();
-    gateway = await startGateway({ port: GATEWAY_PORT, gatewayToken: await getLocalGatewayState(), profiles: () => activeProfiles, inspect: () => settings.inspectRequests, imageModel: () => settings.imageModel, searchModel: () => settings.searchModel, cooldowns: () => settings.setAsideFailingModels ? cooldowns : undefined, onLog: pushLog });
+    gateway = await launchGateway(port);
     gatewayError = "";
+    gatewayPortInUse = false;
   } catch (error) {
-    gatewayError = isErrno(error, "EADDRINUSE") ? `Port ${GATEWAY_PORT} is already in use by another program.` : messageOf(error);
+    gatewayPortInUse = isErrno(error, "EADDRINUSE");
+    if (gatewayPortInUse) {
+      const free = await findFreePort(port);
+      gatewayError = `Port ${port} is already in use by another program. Choose another port in Settings${free ? `, such as ${free}` : ""}.`;
+    } else gatewayError = messageOf(error);
     throw new Error(gatewayError);
   } finally { pushStatus(); }
+}
+
+/**
+ * Moves the gateway to `port`. A running gateway is started on the new port before the old one closes, so a taken port changes nothing.
+ * Claude Code's settings follow when they pointed at the old address; Claude Desktop's imported file cannot be changed from here.
+ */
+async function changeGatewayPort(value: unknown): Promise<{ port: number; changed: boolean; running: boolean; claudeCode: "moved" | "not-connected" | { error: string } }> {
+  const port = parseGatewayPort(value);
+  const previous = settings.gatewayPort;
+  if (port === previous) return { port, changed: false, running: gateway !== null, claudeCode: "not-connected" };
+  const taken = async () => { const free = await findFreePort(port); return new Error(`Port ${port} is already in use by another program. Choose another port${free ? `, such as ${free}` : ""}.`); };
+  const oldTarget = claudeCodeTarget();
+  const wasConnected = (await claudeCodeStatus(oldTarget)).connected;
+  // A gateway that could not start is started on the new port; one the user stopped stays stopped.
+  const blocked = !gateway && gatewayError !== "";
+  let next: GatewayHandle | undefined;
+  if (gateway) {
+    try { next = await launchGateway(port); }
+    catch (error) { throw isErrno(error, "EADDRINUSE") ? await taken() : error; }
+  } else if (!(await portIsFree(port))) throw await taken();
+  try { settings = await writeGatewayPort(settings, port); }
+  catch (error) { await next?.close().catch(() => undefined); throw error; }
+  if (next && gateway) { const old = gateway; gateway = next; await old.close().catch(() => undefined); }
+  if (blocked) await startGatewayNow().catch(() => undefined);
+  let claudeCode: "moved" | "not-connected" | { error: string } = "not-connected";
+  if (wasConnected) {
+    try { await configureClaudeCode(oldTarget.baseUrl); claudeCode = "moved"; }
+    catch (error) { claudeCode = { error: messageOf(error) }; }
+  }
+  pushStatus();
+  return { port, changed: true, running: gateway !== null, claudeCode };
 }
 
 async function stopActiveGateway(): Promise<void> {
@@ -239,7 +285,7 @@ async function buildDesktopConfig(): Promise<Record<string, unknown>> {
   const config: Record<string, unknown> = {
     inferenceProvider: "gateway",
     inferenceCredentialKind: "static",
-    inferenceGatewayBaseUrl: `http://127.0.0.1:${GATEWAY_PORT}`,
+    inferenceGatewayBaseUrl: gatewayAddress(),
     inferenceGatewayApiKey: await getLocalGatewayState(),
     inferenceGatewayAuthScheme: "bearer",
     modelDiscoveryEnabled: settings.liveDiscovery
@@ -264,7 +310,7 @@ function registerIpc(): void {
       profiles: await publicProfiles(),
       isRunning: gateway !== null,
       gatewayError,
-      port: GATEWAY_PORT,
+      port: settings.gatewayPort,
       keyStorageAvailable: secureStorageAvailable(),
       settings,
       setAside: cooldowns.list(),
@@ -334,6 +380,11 @@ function registerIpc(): void {
     assertTrusted(event);
     await stopActiveGateway();
     return true;
+  });
+
+  ipcMain.handle("gateway:set-port", async (event, port: unknown) => {
+    assertTrusted(event);
+    return changeGatewayPort(port);
   });
 
   ipcMain.handle("config:export", async (event) => {
@@ -496,13 +547,14 @@ function registerIpc(): void {
   ipcMain.handle("window:close", (event) => { assertTrusted(event); mainWindow?.close(); });
 }
 
-async function configureClaudeCode(): Promise<{ settingsPath: string; models: number; backupPath?: string }> {
+/** `previousBaseUrl`: the gateway's address before its port changed, so a file that points there is not copied. */
+async function configureClaudeCode(previousBaseUrl?: string): Promise<{ settingsPath: string; models: number; backupPath?: string }> {
   const routes = (await usableProfiles()).flatMap((profile) => profile.models.filter((model) => model.enabled));
   if (!routes.length) throw new Error("Enable at least one model route before connecting Claude Code.");
 
   const target = claudeCodeTarget();
   const models = settings.claudeCodeModels;
-  const result = await connectClaudeCode({ ...target, token: await getLocalGatewayState(), models, aliases: await modelBridgeAliases(models) });
+  const result = await connectClaudeCode({ ...target, token: await getLocalGatewayState(), models, aliases: await modelBridgeAliases(models), ...(previousBaseUrl ? { previousBaseUrl } : {}) });
   return { settingsPath: target.settingsPath, models: routes.length, ...result };
 }
 
@@ -516,7 +568,7 @@ async function modelBridgeAliases(...choices: ClaudeCodeModels[]): Promise<strin
 function claudeCodeTarget(): ClaudeCodeTarget {
   const configDir = process.env.CLAUDE_CONFIG_DIR?.trim();
   const root = configDir && isAbsolute(configDir) ? configDir : join(app.getPath("home"), ".claude");
-  return { settingsPath: join(root, "settings.json"), baseUrl: `http://127.0.0.1:${GATEWAY_PORT}` };
+  return { settingsPath: join(root, "settings.json"), baseUrl: gatewayAddress() };
 }
 
 /** Says what is ready and what is not. Provider keys, the gateway key and the home folder are taken out of every line. */
@@ -536,8 +588,8 @@ async function checkSetup() {
   if (token) secrets.push(token);
   const target = claudeCodeTarget();
   const input: SetupInput = {
-    port: GATEWAY_PORT,
-    gateway: { running: gateway !== null, error: gatewayError, health: await probeHealth() },
+    port: settings.gatewayPort,
+    gateway: { running: gateway !== null, error: gatewayError, portInUse: gatewayPortInUse, health: await probeHealth() },
     keyStorage: { available: secureStorageAvailable(), message: secureStorageUnavailableMessage() },
     providers,
     claudeCodeModels: settings.claudeCodeModels,
@@ -556,7 +608,7 @@ async function checkSetup() {
 /** Asks whatever listens on the gateway's port for its health, as a client would. */
 async function probeHealth(): Promise<SetupInput["gateway"]["health"]> {
   try {
-    const response = await fetch(`http://127.0.0.1:${GATEWAY_PORT}/health`, { signal: AbortSignal.timeout(2000) });
+    const response = await fetch(`${gatewayAddress()}/health`, { signal: AbortSignal.timeout(2000) });
     const body: unknown = await response.json().catch(() => undefined);
     if (response.ok && typeof body === "object" && body !== null && "status" in body && body.status === "ok") {
       return { ok: true, models: "models" in body && typeof body.models === "number" ? body.models : 0 };

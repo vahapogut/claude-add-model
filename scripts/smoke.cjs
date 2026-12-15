@@ -1059,6 +1059,19 @@ const lastSeen = () => seen[seen.length - 1];
     assert.deepEqual(copies(target), [path.basename(result.backupPath)]);
     assert.equal(fs.readFileSync(result.backupPath, "utf8"), original);
   });
+  await check("claude code: moving to a new port rewrites the address, keeps the rest, and saves no copy that holds the gateway token", async () => {
+    const target = folder("move", mine);
+    await connect(target);
+    const moved = { ...target, baseUrl: "http://127.0.0.1:4400" };
+    const result = await claudeCode().connectClaudeCode({ settingsPath: target.settingsPath, baseUrl: moved.baseUrl, previousBaseUrl: BASE, token: "gw-token" });
+    assert.equal(result.backupPath, undefined);
+    assert.equal(copies(target).length, 1, "only the copy made when it was first connected");
+    assert.deepEqual(read(target).env, { EDITOR: "vim", ANTHROPIC_CUSTOM_HEADERS: "X-Team: blue\nX-Model-Bridge-Client: claude-code", ANTHROPIC_BASE_URL: "http://127.0.0.1:4400", ANTHROPIC_AUTH_TOKEN: "gw-token", CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY: "1" });
+    assert.deepEqual([await status(moved), await status(target)], [{ connected: true }, { connected: false }]);
+    const other = folder("move-other", JSON.stringify({ env: { ANTHROPIC_BASE_URL: "https://other.example" } }));
+    const fromOther = await claudeCode().connectClaudeCode({ settingsPath: other.settingsPath, baseUrl: moved.baseUrl, previousBaseUrl: BASE, token: "gw-token" });
+    assert.notEqual(fromOther.backupPath, undefined, "a file that points at another gateway is copied first");
+  });
   await check("claude code: connecting again saves no copy that holds the gateway token", async () => {
     const target = folder("again", "{}");
     await connect(target);
@@ -1169,6 +1182,68 @@ const lastSeen = () => seen[seen.length - 1];
     assert.equal((await readConnection(target, "a-newer-token")).tokenMatches, false);
     assert.equal("tokenMatches" in await readConnection(target), false);
   });
+  // ---------- gateway port ----------
+  const portModule = () => require(path.join(__dirname, "..", "dist", "port.js"));
+  const listenOn = (port) => new Promise((resolve, reject) => { const server = http.createServer(); server.once("error", reject); server.listen(port, "127.0.0.1", () => resolve(server)); });
+  const closeServer = (server) => new Promise((resolve) => server.close(resolve));
+  await check("port: a whole number from 1024 to 65535 is accepted, as a number or as text", () => {
+    const { parseGatewayPort } = portModule();
+    assert.deepEqual([parseGatewayPort(4400), parseGatewayPort(" 1024 "), parseGatewayPort("65535")], [4400, 1024, 65535]);
+    for (const bad of [80, 1023, 65536, 4317.5, -1, "abc", "", "43a", "1e4", null, undefined, true]) {
+      assert.throws(() => parseGatewayPort(bad), { message: "Choose a port from 1024 to 65535." }, String(bad));
+    }
+  });
+  await check("port: a port another program listens on is not free, and the next free one after it is offered", async () => {
+    const { portIsFree, findFreePort } = portModule();
+    const taken = await listenOn(43981);
+    const next = await listenOn(43982);
+    try {
+      assert.deepEqual([await portIsFree(43981), await portIsFree(43983)], [false, true]);
+      assert.equal(await findFreePort(43981), 43983);
+      assert.equal(await findFreePort(65535), undefined, "no port above 65535");
+    } finally { await closeServer(taken); await closeServer(next); }
+    assert.equal(await portIsFree(43981), true, "a closed server frees its port");
+    assert.equal(await findFreePort(43980), 43981);
+  });
+  // The settings store runs in Electron's main process: here it gets a stand-in for the one Electron call it makes, the data folder.
+  const settingsStore = (userData) => {
+    const Module = require("node:module");
+    const load = Module._load;
+    Module._load = function (request, ...rest) { return request === "electron" ? { app: { getPath: () => userData }, safeStorage: { isEncryptionAvailable: () => false } } : load.call(this, request, ...rest); };
+    try {
+      for (const name of ["store.js", "secure-storage.js"]) delete require.cache[path.join(__dirname, "..", "dist", "main", name)];
+      return require(path.join(__dirname, "..", "dist", "main", "store.js"));
+    } finally { Module._load = load; }
+  };
+  await check("port: a saved port is used when the app opens, and one that is not allowed is replaced by 4317", async () => {
+    const userData = fs.mkdtempSync(path.join(os.tmpdir(), "model-bridge-smoke-port-"));
+    try {
+      const store = settingsStore(userData);
+      const file = path.join(userData, "settings.json");
+      assert.equal((await store.readSettings()).gatewayPort, 4317, "no settings file yet");
+      fs.writeFileSync(file, JSON.stringify({ gatewayPort: 4400, minimizeToTray: false }));
+      assert.deepEqual([(await store.readSettings()).gatewayPort, (await store.readSettings()).minimizeToTray], [4400, false]);
+      for (const bad of [80, 70000, 4317.5, "abc", null, true]) {
+        fs.writeFileSync(file, JSON.stringify({ gatewayPort: bad, minimizeToTray: false }));
+        const read = await store.readSettings();
+        assert.deepEqual([read.gatewayPort, read.minimizeToTray], [4317, false], `${JSON.stringify(bad)} is replaced, and the rest is still read`);
+      }
+    } finally { fs.rmSync(userData, { recursive: true, force: true }); }
+  });
+  await check("port: the port is saved only by its own call, never with the switches", async () => {
+    const userData = fs.mkdtempSync(path.join(os.tmpdir(), "model-bridge-smoke-port-"));
+    try {
+      const store = settingsStore(userData);
+      const saved = () => JSON.parse(fs.readFileSync(path.join(userData, "settings.json"), "utf8"));
+      const start = { ...(await store.readSettings()), minimizeToTray: false };
+      const moved = await store.writeGatewayPort(start, 4400);
+      assert.deepEqual([moved.gatewayPort, moved.minimizeToTray, saved().gatewayPort, saved().minimizeToTray], [4400, false, 4400, false]);
+      assert.equal(start.gatewayPort, 4317, "the settings it was given are not changed");
+      const switched = await store.writeSettings(moved, { gatewayPort: 80, launchAtLogin: true });
+      assert.deepEqual([switched.gatewayPort, switched.launchAtLogin, saved().gatewayPort], [4400, true, 4400]);
+    } finally { fs.rmSync(userData, { recursive: true, force: true }); }
+  });
+
   // ---------- setup check ----------
   const setupCheck = () => require(path.join(__dirname, "..", "dist", "setup-check.js"));
   const model = (alias, extra = {}) => ({ desktopModelId: alias, upstreamModelId: alias, behavesAs: "claude-sonnet-5", enabled: true, ...extra });
@@ -1204,13 +1279,13 @@ const lastSeen = () => seen[seen.length - 1];
     assert.deepEqual([checkOf(result, "models").title, checkOf(result, "models").detail], ["3 models can be used", "From Ollama and OpenRouter."]);
     assert.equal(checkOf(result, "claude-code").title, "Claude Code is connected");
   });
-  await check("setup check: a stopped gateway is Not ready, with the reason and a way to start it", () => {
-    const result = runCheck({ gateway: { running: false, error: "Port 4317 is already in use by another program.", health: { ok: true, models: 9 } } });
+  await check("setup check: a stopped gateway is Not ready, with the reason and a way to start it, or to change a taken port", () => {
+    const result = runCheck({ gateway: { running: false, error: "Port 4317 is already in use by another program.", portInUse: true, health: { ok: true, models: 9 } } });
     const gateway = checkOf(result, "gateway");
-    assert.deepEqual([result.overall, gateway.level, gateway.title, gateway.action], ["not-ready", "fail", "The gateway is stopped", "start-gateway"]);
+    assert.deepEqual([result.overall, gateway.level, gateway.title, gateway.action], ["not-ready", "fail", "The gateway is stopped", "settings"], "a taken port is changed in Settings");
     assert.equal(gateway.detail, "Port 4317 is already in use by another program. Claude Desktop and Claude Code cannot reach your models until it runs. Something already answers on port 4317, maybe another copy of Model Bridge.");
     const plain = checkOf(runCheck({ gateway: { running: false, error: "", health: { ok: false, error: "connect ECONNREFUSED" } } }), "gateway");
-    assert.equal(plain.detail, "Claude Desktop and Claude Code cannot reach your models until it runs.");
+    assert.deepEqual([plain.detail, plain.action], ["Claude Desktop and Claude Code cannot reach your models until it runs.", "start-gateway"]);
   });
   await check("setup check: a gateway that runs but does not answer is Not ready", () => {
     const result = runCheck({ gateway: { running: true, error: "", health: { ok: false, error: "The operation was aborted due to timeout" } } });

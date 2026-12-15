@@ -58,6 +58,7 @@ It is the sister project of [antigravity-add-model](https://github.com/vahapogut
 | **Retries and fallbacks** | Network errors, rate limits, and server errors are retried. If a model keeps failing before it starts answering, up to three fallback models are tried in order, across providers. A model that still fails is [set aside](#when-a-model-fails) for a minute, longer if it fails again, so its fallbacks answer without waiting for it. |
 | **Models for each Claude Code job** | Choose which of your models Claude Code uses for new sessions, subagents, background tasks, and when something asks for `sonnet`, `opus`, or `fable`. Requests for a model that no route answers are listed as **Not routed**. |
 | **Request settings** | Extra request headers, response timeout, and retry count for each provider. |
+| **Gateway port** | The gateway listens on port 4317 unless you choose another in **Settings**, for example when another program uses 4317. Claude Code's settings follow the new port at once; Claude Desktop needs its configuration exported and imported again. When the port is taken as the gateway starts, Model Bridge says so and names a free port. |
 | **Provider list export and import** | **Export list** saves your providers and models to a file without any API key. **Import list** adds what is missing from such a file, on this or another computer, after showing you the addresses it would add. Nothing you already have is changed. |
 | **Dashboard and requests** | Totals for requests, tokens, median duration, and errors, plus the latest 300 requests with result, duration, token counts, retries, and fallbacks. Kept in memory only. |
 | **Request inspector** | Switch on **Keep contents** on the **Requests** page to read what a request contained: the client's request, the request sent to each model tried after translation, the provider's answer, and the answer the client got, with a stream put together into one message. Off by default and kept in memory only. Keys are hidden and base64 data is left out. |
@@ -214,6 +215,8 @@ The exported file looks like this:
 }
 ```
 
+`inferenceGatewayBaseUrl` holds the gateway port. After you change the port in **Settings**, export the configuration and import it again.
+
 ### 3. Connect Claude Code
 
 #### Code tab in Claude Desktop
@@ -309,7 +312,7 @@ When something does not answer, open **Setup check**. It runs each time the page
 
 | Part | What it checks |
 |---|---|
-| Gateway | Whether the gateway runs and answers on `127.0.0.1:4317`, and whether the system keychain can protect keys. |
+| Gateway | Whether the gateway runs and answers on `127.0.0.1` at its port, 4317 unless you changed it, and whether the system keychain can protect keys. When another program holds the port, its button opens **Settings**. |
 | Providers and models | How many models clients can use, a provider that has no API key or whose saved key cannot be read on this computer, a fallback model that cannot be used, models that cannot read images while no usable model describes them, and models that cannot search the web while no model searches for them, or a chosen one that cannot search, and models [set aside](#when-a-model-fails) after failing. |
 | Claude Code | Whether its settings file can be read and points at Model Bridge with the current gateway key, whether the model chosen for each job can be used, and whether the file holds the models chosen here. |
 | Claude Desktop | Model Bridge cannot read Claude Desktop's settings, so it shows when the latest request from a client other than Claude Code CLI or IDE arrived. |
@@ -345,7 +348,7 @@ A preset is a starting point, not an allowlist. Any server that speaks one of th
 
 ## Security
 
-- The gateway listens on `127.0.0.1:4317` only and rejects requests without the key generated on your computer.
+- The gateway listens on `127.0.0.1` only, on port 4317 unless you change it in **Settings**, and rejects requests without the key generated on your computer.
 - Provider API keys and the gateway key are encrypted at rest with the operating system's secure keychain through Electron `safeStorage`. On Linux, a GNOME Keyring, KWallet, or compatible Secret Service must be available; insecure fallback storage is rejected. Provider keys are sent to their configured endpoint only when its models are used, and the window never receives saved keys.
 - Remote providers must use HTTPS. Plain HTTP is accepted only for servers on your computer, such as Ollama.
 - Extra request headers are saved unencrypted, so keep keys in the API key field.

@@ -6,7 +6,7 @@ const MAX_MODELS = 100;
 const FORMAT_NAMES = { openai: "OpenAI compatible", responses: "OpenAI Responses", anthropic: "Anthropic", google: "Gemini" };
 const TITLES = { dashboard: "Dashboard", models: "Models", providers: "Providers", requests: "Requests", usage: "Usage", desktop: "Claude Desktop", code: "Claude Code", check: "Setup check", settings: "Settings" };
 const CHECK_ICONS = { ok: "✓", info: "i", warn: "!", fail: "✕" };
-const CHECK_ACTIONS = { "start-gateway": "Start gateway", models: "Open Models", providers: "Open Providers", code: "Open Claude Code", desktop: "Open Claude Desktop", requests: "Open Requests" };
+const CHECK_ACTIONS = { "start-gateway": "Start gateway", models: "Open Models", providers: "Open Providers", code: "Open Claude Code", desktop: "Open Claude Desktop", requests: "Open Requests", settings: "Open Settings" };
 const CHECK_OVERALL = {
   ready: ["Ready", "green", "Claude Desktop and Claude Code can use your models."],
   partly: ["Partly ready", "yellow", "Some things need attention. Each one says where to fix it."],
@@ -413,6 +413,7 @@ async function refreshUsage() {
 
 function renderSettings() {
   for (const input of document.querySelectorAll("[data-setting]")) input.checked = state.settings[input.dataset.setting] === true;
+  if (document.activeElement !== $("gateway-port")) $("gateway-port").value = String(state.port);
   if (!state.launchAtLoginAvailable) { document.querySelector('[data-setting="launchAtLogin"]').disabled = true; $("login-hint").textContent = "Available in installed builds."; }
   $("storage-dot").className = `dot ${state.keyStorageAvailable ? "on" : "bad"}`;
   $("storage-state").textContent = state.keyStorageAvailable ? "Protected" : "Unavailable";
@@ -467,6 +468,22 @@ function setupRow(item) {
     h("div", {}, h("div", { class: "sc-title", text: item.title }), item.detail ? h("div", { class: "sc-detail", text: item.detail }) : null),
     item.action ? button(CHECK_ACTIONS[item.action], guard(() => fixSetup(item.action)), { small: true, action: "fix" }) : null);
 }
+async function saveGatewayPort() {
+  try {
+    const result = await api.setGatewayPort($("gateway-port").value);
+    state.port = result.port;
+    if (!result.changed) { notify(`The gateway already uses port ${result.port}.`); return; }
+    const code = result.claudeCode === "moved" ? " Claude Code's settings point at it now."
+      : result.claudeCode === "not-connected" ? ""
+      : ` Claude Code's settings could not be changed: ${result.claudeCode.error} Choose Configure CLI and IDE on the Claude Code page.`;
+    const where = result.running ? `The gateway now listens on port ${result.port}.` : `The gateway will listen on port ${result.port} when it starts.`;
+    notify(`${where}${code} Export the Claude Desktop configuration and import it again, so Claude Desktop uses the new port.`);
+  } finally {
+    $("gateway-port").value = String(state.port);
+    renderStatus();
+  }
+}
+
 async function fixSetup(action) {
   if (action !== "start-gateway") { setTab(action); return; }
   await setGateway(true);
@@ -750,6 +767,8 @@ $("disconnect-claude-code").addEventListener("click", guard(disconnectClaudeCode
 for (const input of [...document.querySelectorAll("[data-job]"), $("cc-all-subagents")]) input.addEventListener("change", guard(saveJobs));
 $("image-model").addEventListener("change", guard(saveImageModel));
 $("search-model").addEventListener("change", guard(saveSearchModel));
+$("gateway-port-save").addEventListener("click", guard(saveGatewayPort));
+$("gateway-port").addEventListener("keydown", (event) => { if (event.key === "Enter") guard(saveGatewayPort)(); });
 $("open-claude-code-docs").addEventListener("click", () => api.openClaudeCodeDocs());
 $("check-refresh").addEventListener("click", guard(runSetupCheck));
 $("check-copy").addEventListener("click", guard(copySetupReport));

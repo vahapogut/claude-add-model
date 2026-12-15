@@ -105,6 +105,8 @@ export interface AppSettings {
   inspectRequests: boolean;
   /** Try a model that keeps failing after its fallbacks for a while. */
   setAsideFailingModels: boolean;
+  /** The port the gateway listens on, on 127.0.0.1. Saved only through `writeGatewayPort`, after `parseGatewayPort` checks it. */
+  gatewayPort: number;
   claudeCodeModels: ClaudeCodeModels;
   /** Alias of the model that describes images for models that cannot read them. */
   imageModel?: string;
@@ -136,6 +138,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   checkForUpdates: true,
   inspectRequests: false,
   setAsideFailingModels: true,
+  gatewayPort: 4317,
   claudeCodeModels: {}
 };
 

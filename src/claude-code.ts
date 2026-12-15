@@ -78,8 +78,11 @@ export async function readClaudeCodeConnection(target: Pick<ClaudeCodeTarget, "s
   };
 }
 
-/** Points Claude Code at the gateway and at the models chosen for its jobs. `backupPath` is the copy of the file as it was before Model Bridge changed it. */
-export async function connectClaudeCode(target: ClaudeCodeTarget & ModelChoices & { token: string }): Promise<{ backupPath?: string }> {
+/**
+ * Points Claude Code at the gateway and at the models chosen for its jobs. `backupPath` is the copy of the file as it was before Model Bridge changed it.
+ * `previousBaseUrl` is the gateway's address before its port changed: a file that points there is Model Bridge's too.
+ */
+export async function connectClaudeCode(target: ClaudeCodeTarget & ModelChoices & { token: string; previousBaseUrl?: string }): Promise<{ backupPath?: string }> {
   const current = await readSettings(target.settingsPath);
   const settings = current?.settings ?? {};
   const env = envOf(settings);
@@ -91,7 +94,8 @@ export async function connectClaudeCode(target: ClaudeCodeTarget & ModelChoices 
     ANTHROPIC_CUSTOM_HEADERS: [...headerLines(env.ANTHROPIC_CUSTOM_HEADERS), "X-Model-Bridge-Client: claude-code"].join("\n")
   }, target.models ?? {}, target.aliases ?? []) };
   // A file that is already connected holds the gateway token, so it is never copied.
-  const backupPath = current && !isConnected(settings, target.baseUrl) ? await saveCopy(target.settingsPath, current.raw) : undefined;
+  const ours = isConnected(settings, target.baseUrl) || (target.previousBaseUrl !== undefined && isConnected(settings, target.previousBaseUrl));
+  const backupPath = current && !ours ? await saveCopy(target.settingsPath, current.raw) : undefined;
   await writeSettings(target.settingsPath, next);
   return backupPath ? { backupPath } : {};
 }

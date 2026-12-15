@@ -40,6 +40,7 @@ Este proyecto es independiente, no está afiliado a Anthropic ni cuenta con su r
 | Búsqueda web para tus modelos | La búsqueda web de Claude Code solo funciona en la API de Anthropic. Elige en **Search the web with** uno de tus modelos cuyo proveedor pueda buscar (OpenAI con el formato Responses, Anthropic, Google Gemini u OpenRouter), y las búsquedas de Claude Code se harán con él, con las páginas encontradas como enlaces. Un modelo cuyo proveedor puede buscar hace sus propias búsquedas. Cualquier otro responde que no se hizo ninguna búsqueda, en lugar de responder de memoria. |
 | Reintentos y alternativas | Reintenta errores de red, límites de velocidad y errores del servidor; puede probar hasta tres modelos alternativos antes de que empiece la respuesta. Un modelo que sigue fallando tras sus reintentos se aparta durante un minuto, más si vuelve a fallar, para que sus alternativas respondan sin esperarlo. **Use again** termina ese tiempo antes, y se puede desactivar en **Settings**. |
 | Modelos para cada tarea de Claude Code | Elige cuál de tus modelos usa Claude Code para las sesiones nuevas, los subagentes, las tareas en segundo plano y cuando algo pide `sonnet`, `opus` o `fable`. Las solicitudes a un modelo que ninguna ruta atiende aparecen en **Requests** como **Not routed**. |
+| Puerto del gateway | El gateway escucha en el puerto 4317 salvo que elijas otro en **Settings**, por ejemplo si otro programa ya usa el 4317. La configuración de Claude Code pasa al nuevo puerto al momento; en Claude Desktop hay que exportar e importar de nuevo la configuración. Si el puerto está ocupado al iniciar el gateway, Model Bridge lo indica y propone uno libre. |
 | Panel | Consulta solicitudes, tokens, duración y errores; las últimas 300 solicitudes solo se guardan en memoria. |
 | Inspector de solicitudes | Activa **Keep contents** en la página **Requests** para leer lo que contenía una solicitud: la solicitud del cliente, la que se envió a cada modelo probado tras la traducción, la respuesta del proveedor y la respuesta que recibió el cliente, con un stream unido en un solo mensaje. Desactivado por defecto y solo en memoria. Las claves se ocultan y los datos base64 se omiten. |
 | Comprobación de la configuración | Una página indica si Model Bridge está **Ready**, **Partly ready** o **Not ready**, revisando el gateway, el almacén de claves, la clave de cada proveedor, los modelos alternativos, el archivo de configuración de Claude Code y las últimas solicitudes. Cada problema tiene un botón que abre la página donde se corrige. **Copy report** copia el resultado sin ninguna clave y **Test every model** envía una solicitud breve a cada modelo. |
@@ -108,7 +109,7 @@ npm run dev
 
 ## Seguridad
 
-- El gateway solo escucha en `127.0.0.1:4317` y exige el token local.
+- El gateway solo escucha en `127.0.0.1`, en el puerto 4317 salvo que lo cambies en **Settings**, y exige el token local.
 - Las claves de proveedores y del gateway se cifran con el almacén seguro del sistema mediante Electron `safeStorage`. En Linux se necesita GNOME Keyring, KWallet o un Secret Service compatible; el almacenamiento de respaldo no seguro se rechaza.
 - Los proveedores remotos deben usar HTTPS; HTTP solo se acepta para servicios locales como Ollama.
 - El archivo exportado incluye el token del gateway. No lo compartas públicamente.

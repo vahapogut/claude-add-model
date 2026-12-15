@@ -58,6 +58,7 @@ Aynı işi Google Antigravity için yapan [antigravity-add-model](https://github
 | **Yeniden deneme ve yedek model** | Ağ hataları, hız sınırları ve sunucu hataları yeniden denenir. Bir model yanıt vermeye başlamadan hata vermeyi sürdürürse, sırayla en çok üç yedek model denenir. Yedekler başka sağlayıcıdan olabilir. Yeniden denemelerden sonra da hata veren bir model bir dakikalığına kenara alınır, yeniden hata verirse daha uzun süre; bu sürede yedekleri onu beklemeden yanıt verir. **Use again** süreyi erken bitirir, **Settings** içinden kapatılabilir. |
 | **Claude Code'da hangi işi hangi model yapar** | Claude Code'un yeni oturumlarda, alt ajanlarda, arka plan işlerinde ve `sonnet`, `opus` ya da `fable` istendiğinde kendi modellerinden hangisini kullanacağını seç. Hiçbir modelin karşılamadığı istekler **Requests** sayfasında **Not routed** olarak görünür. |
 | **İstek ayarları** | Her sağlayıcı için ek istek başlıkları, yanıt bekleme süresi ve yeniden deneme sayısı. |
+| **Gateway portu** | Gateway, **Settings** sayfasında başka bir port seçmediğin sürece 4317 portunu dinler. Örneğin 4317'yi başka bir program kullanıyorsa portu değiştirebilirsin. Claude Code'un ayarları yeni portu hemen izler; Claude Desktop için yapılandırmayı yeniden dışa aktarıp içe aktarman gerekir. Gateway başlarken port doluysa Model Bridge bunu söyler ve boş bir port önerir. |
 | **Pano ve istekler** | İstek, token, ortanca süre ve hata toplamları ile son 300 istek: sonuç, süre, token sayıları, yeniden denemeler ve yedek model kullanımı. Yalnızca bellekte tutulur. |
 | **İstek denetçisi** | **Requests** sayfasında **Keep contents** anahtarını açınca bir isteğin içeriğini okuyabilirsin: istemcinin isteği, denenen her modele çevrilip gönderilen hâli, sağlayıcının cevabı ve istemciye giden cevap (stream tek mesaj olarak). Varsayılan olarak kapalıdır ve yalnızca bellekte tutulur. Anahtarlar gizlenir, base64 verisi çıkarılır. |
 | **Kurulum kontrolü** | Tek bir sayfa Model Bridge'in **Ready**, **Partly ready** ya da **Not ready** olduğunu söyler. Gateway'i, anahtar deposunu, her sağlayıcının anahtarını, yedek modelleri, Claude Code ayar dosyasını ve son istekleri kontrol eder. Her sorunun yanında, düzeltileceği sayfayı açan bir düğme vardır. **Copy report** sonucu anahtarsız kopyalar, **Test every model** her modele kısa bir istek gönderir. |
@@ -178,6 +179,8 @@ Dışa aktarılan dosya şöyle görünür:
 }
 ```
 
+`inferenceGatewayBaseUrl` gateway portunu içerir. Portu **Settings** sayfasında değiştirirsen yapılandırmayı yeniden dışa aktarıp içe aktar.
+
 ### 3. Claude Code'u bağla
 
 #### Claude Desktop'taki Code sekmesi
@@ -218,7 +221,7 @@ Hazır ayar bir başlangıç noktasıdır, izin listesi değildir. Dört biçimd
 
 ## Güvenlik
 
-- Gateway yalnızca `127.0.0.1:4317` adresini dinler ve bilgisayarında üretilen anahtarı taşımayan istekleri reddeder.
+- Gateway yalnızca `127.0.0.1` adresinde, **Settings** sayfasında değiştirmediğin sürece 4317 portunda dinler ve bilgisayarında üretilen anahtarı taşımayan istekleri reddeder.
 - Sağlayıcı API anahtarları ve gateway anahtarı, Electron `safeStorage` ile işletim sisteminin güvenli anahtarlığında şifrelenir. Linux'ta GNOME Keyring, KWallet veya uyumlu bir Secret Service gerekir; güvensiz yedek depolama reddedilir. Sağlayıcı anahtarları yalnızca ilgili modeller kullanıldığında tanımlı uç noktaya gönderilir; kayıtlı anahtarlar pencereye aktarılmaz.
 - Uzak sağlayıcılar HTTPS kullanmalıdır. Düz HTTP yalnızca Ollama gibi bilgisayarındaki sunucular için kabul edilir.
 - Ek istek başlıkları şifrelenmeden kaydedilir. Anahtarları API anahtarı alanında tut.

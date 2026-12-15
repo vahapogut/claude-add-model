@@ -40,6 +40,7 @@ Model Bridge 在本机运行网关，将 Claude 请求转换为服务商使用�
 | 为你的模型提供网页搜索 | Claude Code 的网页搜索只能在 Anthropic 的 API 上运行。在 **Search the web with** 中选择一个提供商能搜索的模型（使用 Responses 格式的 OpenAI、Anthropic、Google Gemini 或 OpenRouter），Claude Code 的搜索就会由它完成，找到的页面以链接形式返回。提供商本身能搜索的模型会自己搜索。其他模型会说明没有进行搜索，而不是凭记忆回答。 |
 | 重试与备用模型 | 网络、限流和服务器错误可重试；主模型开始回答前失败时，可按顺序尝试最多三个备用模型。重试后仍失败的模型会被搁置一分钟，再次失败则时间更长，期间备用模型直接回答，不再等它。**Use again** 可提前结束，也可在 **Settings** 中关闭。 |
 | Claude Code 各项任务的模型 | 选择 Claude Code 在新会话、子代理、后台任务以及请求 `sonnet`、`opus` 或 `fable` 时使用你的哪个模型。没有任何路由能处理的模型请求会在 **Requests** 中显示为 **Not routed**。 |
+| 网关端口 | 网关默认监听 4317 端口，可在 **Settings** 中改为其他端口，例如 4317 已被其他程序占用时。Claude Code 的设置会立即改用新端口；Claude Desktop 需要重新导出并导入配置。网关启动时若端口被占用，Model Bridge 会说明并给出一个空闲端口。 |
 | 仪表板 | 查看请求、token、耗时和错误；最近 300 条请求仅保存在内存中。 |
 | 请求查看器 | 在 **Requests** 页面打开 **Keep contents**，即可查看请求的内容：客户端发出的请求、翻译后发给每个尝试过的模型的请求、提供商的回答，以及客户端收到的回答（流式回答合并为一条消息）。默认关闭，仅保存在内存中。密钥会被隐藏，base64 数据会被省略。 |
 | 设置检查 | 一个页面显示 Model Bridge 是 **Ready**、**Partly ready** 还是 **Not ready**，检查网关、密钥存储、每个提供商的密钥、备用模型、Claude Code 设置文件和最近的请求。每个问题旁都有按钮，可打开修复它的页面。**Copy report** 复制不含任何密钥的结果，**Test every model** 向每个模型发送一条简短请求。 |
@@ -108,7 +109,7 @@ npm run dev
 
 ## 安全
 
-- 网关只监听 `127.0.0.1:4317`，并要求本机生成的访问令牌。
+- 网关只监听 `127.0.0.1`（默认端口 4317，可在 **Settings** 中更改），并要求本机生成的访问令牌。
 - 服务商密钥和网关密钥通过 Electron `safeStorage` 使用操作系统的安全密钥库加密。Linux 需要 GNOME Keyring、KWallet 或兼容的 Secret Service；不安全的后备存储会被拒绝。
 - 远程服务商必须使用 HTTPS；本机 Ollama 等服务可使用 HTTP。
 - 导出的配置包含网关密钥。不要公开分享。

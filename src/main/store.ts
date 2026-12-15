@@ -7,6 +7,7 @@ import { DEFAULT_SETTINGS, type AppSettings, type ClaudeCodeModels, type ModelRo
 import { isRecord, parseAuth, parseFormat, parseHeaders, parseInteger, parseModels, planImport, textField, validateUpstreamUrl, type ImportPlan } from "../provider-list";
 import { secureStorageAvailable, secureStorageUnavailableMessage } from "./secure-storage";
 import { searchKind } from "../web-search";
+import { parseGatewayPort } from "../port";
 
 interface StoredProfile extends ProviderProfile { secretCiphertext?: string; }
 interface StoreData { version: 3; profiles: StoredProfile[]; }
@@ -134,7 +135,9 @@ export async function readSettings(): Promise<AppSettings> {
     try { claudeCodeModels = parseClaudeCodeModels(isRecord(parsed) ? parsed.claudeCodeModels : undefined); } catch { /* an unreadable choice is left out */ }
     const imageModel = isRecord(parsed) && typeof parsed.imageModel === "string" ? parsed.imageModel.trim() : "";
     const searchModel = isRecord(parsed) && typeof parsed.searchModel === "string" ? parsed.searchModel.trim() : "";
-    return { ...mergeSettings(DEFAULT_SETTINGS, parsed), claudeCodeModels, ...(imageModel ? { imageModel } : {}), ...(searchModel ? { searchModel } : {}) };
+    let gatewayPort = DEFAULT_SETTINGS.gatewayPort;
+    try { gatewayPort = parseGatewayPort(isRecord(parsed) ? parsed.gatewayPort ?? gatewayPort : gatewayPort); } catch { /* a port that is not allowed is replaced by the default */ }
+    return { ...mergeSettings(DEFAULT_SETTINGS, parsed), gatewayPort, claudeCodeModels, ...(imageModel ? { imageModel } : {}), ...(searchModel ? { searchModel } : {}) };
   } catch { return { ...DEFAULT_SETTINGS }; }
 }
 
@@ -155,6 +158,13 @@ export async function writeClaudeCodeModels(current: AppSettings, claudeCodeMode
 export async function writeImageModel(current: AppSettings, imageModel: string | undefined): Promise<AppSettings> {
   const { imageModel: _, ...rest } = current;
   const next: AppSettings = imageModel ? { ...rest, imageModel } : rest;
+  await writeJson(settingsPath(), next);
+  return next;
+}
+
+/** Saves the gateway port, already checked by `parseGatewayPort`. */
+export async function writeGatewayPort(current: AppSettings, gatewayPort: number): Promise<AppSettings> {
+  const next = { ...current, gatewayPort };
   await writeJson(settingsPath(), next);
   return next;
 }

@@ -382,6 +382,12 @@ input[type="search"]::-webkit-search-cancel-button { display: none; }
 .setting:first-of-type { border-top: 0; padding-top: 2px; }
 .setting-copy b { display: block; font-size: 13px; font-weight: 500; }
 .setting-copy small { display: block; max-width: 80ch; margin-top: 2px; color: var(--text2); font-size: 12px; }
+.setting-field { padding: 12px 0 0; margin-bottom: 0; border-top: 1px solid var(--border); }
+.port-field { display: flex; gap: 8px; align-items: center; max-width: 320px; }
+.port-field input { flex: 1; width: auto; min-width: 0; }
+.port-field .btn { flex: none; }
+.setting-field label { font-size: 13px; color: var(--text); margin-bottom: 8px; }
+.setting-field .hint { max-width: 80ch; font-size: 12px; color: var(--text2); margin-top: 6px; }
 
 /* ─── Model manager ─── */
 .chip-row { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 14px; }

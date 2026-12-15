@@ -7,7 +7,7 @@ import type { SetAside } from "./cooldown";
 export type CheckLevel = "ok" | "info" | "warn" | "fail";
 export type CheckGroup = "Gateway" | "Providers and models" | "Claude Code" | "Claude Desktop" | "Recent requests";
 /** What the button next to a check does: start the gateway, or open the page where it is fixed. */
-export type CheckAction = "start-gateway" | "models" | "providers" | "code" | "desktop" | "requests";
+export type CheckAction = "start-gateway" | "models" | "providers" | "code" | "desktop" | "requests" | "settings";
 export type Overall = "ready" | "partly" | "not-ready";
 
 export interface SetupCheck { id: string; group: CheckGroup; level: CheckLevel; title: string; detail: string; action?: CheckAction; }
@@ -27,7 +27,8 @@ export interface ProviderState {
 
 export interface SetupInput {
   port: number;
-  gateway: { running: boolean; error: string; health: { ok: true; models: number } | { ok: false; error: string } };
+  /** `portInUse`: the gateway could not start because another program listens on its port. */
+  gateway: { running: boolean; error: string; portInUse?: boolean; health: { ok: true; models: number } | { ok: false; error: string } };
   keyStorage: { available: boolean; message: string };
   providers: ProviderState[];
   claudeCodeModels: ClaudeCodeModels;
@@ -85,7 +86,7 @@ function gatewayChecks({ port, gateway, keyStorage }: SetupInput): SetupCheck[] 
   if (!gateway.running) {
     const parts = [gateway.error ? sentence(gateway.error) : "", "Claude Desktop and Claude Code cannot reach your models until it runs.",
       gateway.health.ok ? `Something already answers on port ${port}, maybe another copy of Model Bridge.` : ""];
-    state = { id: "gateway", group, level: "fail", title: "The gateway is stopped", detail: parts.filter(Boolean).join(" "), action: "start-gateway" };
+    state = { id: "gateway", group, level: "fail", title: "The gateway is stopped", detail: parts.filter(Boolean).join(" "), action: gateway.portInUse ? "settings" : "start-gateway" };
   } else if (!gateway.health.ok) {
     state = { id: "gateway", group, level: "fail", title: "The gateway does not answer", detail: `It is running, but ${address}/health did not answer: ${gateway.health.error}` };
   } else {
