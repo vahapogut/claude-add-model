@@ -10,6 +10,7 @@ import { applyLimits } from "./limits";
 import { Trace, type RequestDetail, type TryTrace } from "./inspector";
 import { DESCRIBE_MAX_TOKENS, DESCRIBE_PROMPT, DescriptionCache, LEFT_OUT, describedText, hasImages, imageKey, leftOutText, replaceImages } from "./images";
 import { NOT_SEARCHED, isSearchRequest, notSearchedText, searchBody, searchContent, searchKind, searchQuery, searchSources, withSearch, type SearchKind } from "./web-search";
+import type { Cooldowns } from "./cooldown";
 
 const MAX_BODY_BYTES = 64 * 1024 * 1024;
 const REQUEST_TIMEOUT_MS = 30 * 60 * 1000;
@@ -32,6 +33,8 @@ export interface GatewayOptions {
   imageModel?: () => string | undefined;
   /** Read on every request: the alias of the model that runs the web searches Claude Code asks for. */
   searchModel?: () => string | undefined;
+  /** Read on every request: while it returns a store, a model that keeps failing is tried after its fallbacks for a while. */
+  cooldowns?: () => Cooldowns | undefined;
   onLog?: (entry: RequestLogEntry, detail?: RequestDetail) => void;
 }
 export interface GatewayHandle { close(): Promise<void>; }
@@ -203,21 +206,34 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse,
     const next = all.find((candidate) => candidate.route.desktopModelId === alias);
     if (next && !chain.includes(next) && chain.length <= MAX_FALLBACKS) chain.push(next);
   }
+  // A model set aside after failing goes behind the rest of the chain, so it is still tried when nothing else answers.
+  const cooldowns = options.cooldowns?.();
+  const setAside = cooldowns ? chain.filter((candidate) => cooldowns.isSetAside(candidate.resolved.profile.id, candidate.route.desktopModelId)) : [];
+  const ordered = [...chain.filter((candidate) => !setAside.includes(candidate)), ...setAside];
   let used = primary; let attempts = 0;
   let outcome: Outcome = { status: 502, errorBody: "", retryAfter: null, attempts: 0 };
   let tried: TryTrace | undefined;
   let prepared: Prepared = { body, described: 0, leftOut: 0 };
   const images: ImageContext = { all, options, descriptions, incoming: request.headers, signal: clientAbort.signal, client };
-  for (const candidate of chain) {
+  for (const candidate of ordered) {
     used = candidate;
+    const { id: profileId } = candidate.resolved.profile; const alias = candidate.route.desktopModelId;
     // Each model in the chain gets the images it can read, and a description or a note in place of those it cannot.
     prepared = candidate.route.readsImages === false && hasImages(body) ? await describeImages(body, candidate, images) : { body, described: 0, leftOut: 0 };
     tried = trace?.startTry({ model: candidate.route.desktopModelId, upstreamModel: candidate.route.upstreamModelId, provider: candidate.resolved.profile.label, secret: candidate.resolved.secret });
-    outcome = await tryCandidate(candidate, prepared.body, streaming, request.headers, clientAbort.signal, tried);
+    // A model that failed last time gets one attempt, not its retries, until it answers again.
+    outcome = await tryCandidate(candidate, prepared.body, streaming, request.headers, clientAbort.signal, tried, undefined, cooldowns?.failedLast(profileId, alias) === true);
     tried?.finish(outcome.status, outcome.attempts);
     attempts += outcome.attempts;
+    if (cooldowns && !clientAbort.signal.aborted) {
+      if (outcome.response) cooldowns.succeeded(profileId, alias);
+      // Only trouble at the provider counts: a refused request, a wrong key or a missing model would fail on any try.
+      else if (RETRYABLE.has(outcome.status)) cooldowns.failed(profileId, alias, failurePayload(outcome, candidate).message);
+    }
     if (outcome.response || clientAbort.signal.aborted) break;
   }
+  // Models set aside that come before the one used in the chain were passed over.
+  const passedOver = setAside.filter((candidate) => chain.indexOf(candidate) < chain.indexOf(used)).map((candidate) => candidate.route.desktopModelId);
   const log = (status: number, meter?: Meter, error?: string) => {
     const tokens = { inputTokens: meter?.inputTokens ?? 0, outputTokens: meter?.outputTokens ?? 0, cacheReadTokens: meter?.cacheReadTokens ?? 0, cacheWriteTokens: meter?.cacheWriteTokens ?? 0 };
     const cost = meter ? requestCost(used.route, tokens) : undefined;
@@ -225,7 +241,7 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse,
       id: randomUUID(), time: new Date().toISOString(), model: used.route.desktopModelId, provider: used.resolved.profile.label,
       upstreamModel: used.route.upstreamModelId, format: used.resolved.profile.apiFormat, stream: streaming, status, durationMs: Date.now() - started,
       ...tokens, ...(cost !== undefined ? { cost } : {}), attempts,
-      ...(used !== primary ? { fallbackFrom: primary.route.desktopModelId } : {}), ...(error ? { error } : {}), ...client,
+      ...(used !== primary ? { fallbackFrom: primary.route.desktopModelId } : {}), ...(passedOver.length ? { setAside: passedOver } : {}), ...(error ? { error } : {}), ...client,
       ...(prepared.described ? { imagesDescribed: prepared.described } : {}), ...(prepared.leftOut ? { imagesLeftOut: prepared.leftOut } : {})
     }, trace?.detail());
   };
@@ -367,13 +383,13 @@ async function searchTheWeb(body: Obj, primary: Candidate, context: SearchContex
   return true;
 }
 
-async function tryCandidate(candidate: Candidate, request: Obj, streaming: boolean, incoming: IncomingHttpHeaders, client: AbortSignal, tried?: TryTrace, search?: SearchKind): Promise<Outcome> {
+async function tryCandidate(candidate: Candidate, request: Obj, streaming: boolean, incoming: IncomingHttpHeaders, client: AbortSignal, tried?: TryTrace, search?: SearchKind, once = false): Promise<Outcome> {
   const { profile } = candidate.resolved;
   // Each model in the chain has its own output limit and context window.
   const limited = applyLimits(request, candidate.route);
   if ("tooLong" in limited) { tried?.refuse(limited.tooLong); return { status: 400, errorBody: "", retryAfter: null, attempts: 0, refusal: limited.tooLong }; }
   const { body } = limited;
-  const retries = clamp(profile.maxRetries ?? DEFAULT_MAX_RETRIES, 0, 5);
+  const retries = once ? 0 : clamp(profile.maxRetries ?? DEFAULT_MAX_RETRIES, 0, 5);
   const headerTimeoutMs = clamp(profile.timeoutSec ?? DEFAULT_TIMEOUT_SEC, 5, 1800) * 1000;
   let includeUsage = true;
   let last: Outcome = { status: 502, errorBody: "", retryAfter: null, attempts: 0 };

@@ -56,6 +56,8 @@ const fake = http.createServer((req, res) => {
     await wait(180 + Math.floor(Math.random() * 520));
     if (body.model === "phi4-mini") return json(404, { error: { message: "model 'phi4-mini' not found, try pulling it first" } });
     if (req.url.startsWith("/lm/")) return json(503, { error: { message: "Model is still loading." } });
+    // An overloaded server on the local network.
+    if (req.url.startsWith("/vllm/") && body.model === "llama-3.3-70b") return json(503, { error: { message: "Overloaded right now." } });
     // Searches like OpenRouter does when its search tool is sent.
     if (req.url.startsWith("/search/")) return json(200, { choices: [{ message: { content: "Model Bridge 0.3 came out this week.", annotations: [{ type: "url_citation", url_citation: { url: "https://example.com/model-bridge", title: "Model Bridge" } }] }, finish_reason: "stop" }], usage: { prompt_tokens: 900, completion_tokens: 40 } });
     if (!body.stream) return json(200, { choices: [{ message: { content: "ready" }, finish_reason: "stop" }], usage: { prompt_tokens: 18, completion_tokens: 2 } });
@@ -121,6 +123,11 @@ async function run() {
     assert.equal(await page("return document.getElementById('picker-empty').classList.contains('hidden');"), false);
   });
   const hiddenParts = (...ids) => page(`return ${JSON.stringify(ids)}.map((id) => document.getElementById(id).classList.contains("hidden"));`);
+  await check("a model that keeps failing is set aside by default", async () => {
+    assert.equal((await page("return window.modelBridge.getState();")).settings.setAsideFailingModels, true);
+  });
+  // The steps before the set-aside ones expect each model to be tried in order every time, so the setting is off until then.
+  await page("await window.modelBridge.updateSettings({ setAsideFailingModels: false });");
   await check("the app looks for a new version when it opens and finds none", async () => {
     await until("document.getElementById('update-state').textContent.startsWith('Up to date')", "the first update check");
     assert.equal(release.hits, 1);
@@ -858,6 +865,92 @@ async function run() {
     await searchWith("");
   });
 
+  // ---------- a model that keeps failing is set aside ----------
+  // A server on the local network that is overloaded, with the Ollama model as its fallback; both are on loopback here.
+  const shakyProvider = { label: "Workstation (vLLM)", providerPreset: "vllm", apiFormat: "openai", auth: "none", upstreamBaseUrl: `http://127.0.0.1:${UP}/vllm/v1`, maxRetries: 0,
+    models: [model("llama-70b", "llama-3.3-70b", { displayName: "Llama 3.3 70B", fallbacks: ["qwen3-coder"] })] };
+  const shakyRow = "document.querySelector('.mm-row[data-alias=\"llama-70b\"]')";
+  const setAside = async () => (await page("return window.modelBridge.getState();")).setAside.map((item) => item.alias);
+  const modelsAsked = async (alias) => { const from = received.length; const answer = await messages(alias, token); return { status: answer.status, models: received.slice(from).map((body) => body.model) }; };
+  await check("Settings has a switch that sets aside a model that keeps failing, and it is saved", async () => {
+    await tab("settings");
+    assert.equal(await page("return document.querySelector('[data-setting=setAsideFailingModels]').checked;"), false);
+    await click("[data-setting=setAsideFailingModels]"); await wait(300);
+    assert.equal(savedSetting("setAsideFailingModels"), true);
+  });
+  await check("a model that fails is set aside: its fallback answers at once, Models says until when, Requests notes it, and the setup check warns", async () => {
+    await page(`await window.modelBridge.saveProfile(${JSON.stringify(shakyProvider)});`);
+    await page("location.reload();"); await wait(900);
+    assert.deepEqual(await modelsAsked("llama-70b"), { status: 200, models: ["llama-3.3-70b", "qwen3-coder:30b"] });
+    assert.deepEqual(await setAside(), ["llama-70b"]);
+    await tab("models");
+    await until(`${shakyRow}?.querySelector('[data-action=use-again]')`, "the Use again button");
+    assert.match(await page(`return ${shakyRow}.querySelector('.mm-name').textContent;`), /Set aside until \d\d:\d\d/);
+    assert.match(await page(`return ${shakyRow}.querySelector('.mm-name .tag:last-child').title;`), /^Workstation \(vLLM\): Overloaded right now\.?$/);
+    await page(`${shakyRow}.scrollIntoView({ block: "center" });`);
+    await shot("set-aside");
+    assert.deepEqual(await modelsAsked("llama-70b"), { status: 200, models: ["qwen3-coder:30b"] }, "the model set aside is not waited on");
+    await tab("requests");
+    assert.match(await page("return document.querySelector('#log-body tr').textContent;"), /qwen3-coder.*Answered in place of llama-70b.*llama-70b set aside/);
+    await tab("check");
+    await recheck();
+    const row = "document.querySelector('#check-groups .sc-row[data-check^=\"set-aside:\"][data-check$=\":llama-70b\"]')";
+    assert.deepEqual(await page(`return [${row}.dataset.level, ${row}.querySelector('.sc-title').textContent];`), ["warn", "llama-70b is set aside"]);
+    assert.match(await page(`return ${row}.querySelector('.sc-detail').textContent;`), /^It failed: Workstation \(vLLM\): Overloaded right now\. Until \d{4}-\d\d-\d\d \d\d:\d\d, its fallbacks are tried before it\. Choose Use again on the Models page to try it first now\.$/);
+    // The window shows it again after it is opened again.
+    await page("location.reload();"); await wait(900);
+    await tab("models");
+    assert.equal(await page(`return Boolean(${shakyRow}.querySelector('[data-action=use-again]'));`), true);
+    // A time that is already over when the page draws again, as after the computer slept, is not shown.
+    await page("state.setAside = state.setAside.map((item) => ({ ...item, until: Date.now() - 1000 })); renderModels();");
+    assert.equal(await page(`return Boolean(${shakyRow}.querySelector('[data-action=use-again]'));`), false, "a time already over is not shown");
+    await page("location.reload();"); await wait(900);
+    await tab("models");
+    assert.equal(await page(`return Boolean(${shakyRow}.querySelector('[data-action=use-again]'));`), true);
+    // The time is shortened in the page, to see the tag go when it runs out without waiting a minute; a reload reads the real time again.
+    await page("state.setAside = state.setAside.map((item) => ({ ...item, until: Date.now() + 600 })); renderModels();");
+    await until(`!${shakyRow}.querySelector('[data-action=use-again]')`, "the tag to go when its time runs out");
+    await page("location.reload();"); await wait(900);
+  });
+  await check("Use again tries the model first at once; changing, switching or deleting its provider, or the setting off, ends the time too", async () => {
+    try {
+      await tab("models");
+      await click(`.mm-row[data-alias="llama-70b"] [data-action=use-again]`);
+      await until(`!${shakyRow}.querySelector('[data-action=use-again]')`, "Use again to go away");
+      assert.match(await page(`return ${shakyRow}.querySelector('.mm-name').textContent;`), /^(?!.*Set aside)/);
+      assert.deepEqual(await modelsAsked("llama-70b"), { status: 200, models: ["llama-3.3-70b", "qwen3-coder:30b"] });
+      assert.deepEqual(await setAside(), ["llama-70b"], "it failed again");
+      const id = (await savedProfiles()).find((profile) => profile.label === shakyProvider.label).id;
+      await page(`await window.modelBridge.toggleProfile(${JSON.stringify(id)}, false); await window.modelBridge.toggleProfile(${JSON.stringify(id)}, true);`);
+      assert.deepEqual(await setAside(), []);
+      await modelsAsked("llama-70b");
+      assert.deepEqual(await setAside(), ["llama-70b"]);
+      await page(`await window.modelBridge.saveProfile({ ...${JSON.stringify(shakyProvider)}, id: ${JSON.stringify(id)} });`);
+      assert.deepEqual(await setAside(), [], "a provider that was changed is tried first again");
+      await modelsAsked("llama-70b");
+      assert.deepEqual(await setAside(), ["llama-70b"]);
+      await tab("settings");
+      await click("[data-setting=setAsideFailingModels]");
+      for (let i = 0; i < 40 && (await setAside()).length; i++) await wait(100);
+      assert.deepEqual(await setAside(), []);
+      assert.deepEqual(await modelsAsked("llama-70b"), { status: 200, models: ["llama-3.3-70b", "qwen3-coder:30b"] });
+      assert.deepEqual(await setAside(), [], "with the setting off nothing is set aside");
+      await tab("models");
+      assert.equal(await page(`return Boolean(${shakyRow}.querySelector('[data-action=use-again]'));`), false);
+      await tab("settings");
+      await click("[data-setting=setAsideFailingModels]"); await wait(300);
+      assert.equal(savedSetting("setAsideFailingModels"), true);
+      await modelsAsked("llama-70b");
+      assert.deepEqual(await setAside(), ["llama-70b"]);
+      await page(`await window.modelBridge.deleteProfile(${JSON.stringify(id)});`);
+      assert.deepEqual(await setAside(), [], "a deleted provider's models are not left set aside");
+    } finally {
+      if (!(await page("return window.modelBridge.getState();")).settings.setAsideFailingModels) { await tab("settings"); await click("[data-setting=setAsideFailingModels]"); await wait(300); }
+      const id = (await savedProfiles()).find((profile) => profile.label === shakyProvider.label)?.id;
+      if (id) await page(`await window.modelBridge.deleteProfile(${JSON.stringify(id)});`);
+      await page("location.reload();"); await wait(900);
+    }
+  });
   await check("a newer release shows a notice with a link to its page", async () => {
     release.tag = "v99.1.0";
     await tab("settings"); await click("#check-update");

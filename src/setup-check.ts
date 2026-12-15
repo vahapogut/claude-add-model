@@ -2,6 +2,7 @@
 // Imports nothing from Electron, so the smoke check can run it; the app gathers the input.
 import type { ClaudeCodeConnection, ClaudeCodeJob } from "./claude-code";
 import type { ApiFormat, ClaudeCodeModels, ModelRoute, RequestLogEntry } from "./config";
+import type { SetAside } from "./cooldown";
 
 export type CheckLevel = "ok" | "info" | "warn" | "fail";
 export type CheckGroup = "Gateway" | "Providers and models" | "Claude Code" | "Claude Desktop" | "Recent requests";
@@ -36,6 +37,8 @@ export interface SetupInput {
   imageModel?: string | undefined;
   /** Alias of the model chosen to run the web searches Claude Code asks for. */
   searchModel?: string | undefined;
+  /** Models set aside after failing, from the gateway. */
+  setAside?: readonly SetAside[];
   /** Newest first, as the Requests page lists them. */
   logs: readonly RequestLogEntry[];
 }
@@ -100,7 +103,7 @@ function usableAliases(providers: readonly ProviderState[]): Set<string> {
 }
 const usable = (provider: ProviderState) => provider.enabled && (provider.key === "not-needed" || provider.key === "saved");
 
-function providerChecks({ providers, imageModel, searchModel }: SetupInput): SetupCheck[] {
+function providerChecks({ providers, imageModel, searchModel, setAside }: SetupInput): SetupCheck[] {
   const group = "Providers and models" as const;
   const aliases = usableAliases(providers);
   const offering = providers.filter((provider) => usable(provider) && provider.models.some((model) => model.enabled));
@@ -136,6 +139,12 @@ function providerChecks({ providers, imageModel, searchModel }: SetupInput): Set
       detail: `${imageModel} ${chosen ? "cannot read images itself" : "is missing, switched off, or its provider cannot be used"}, so images sent to ${blind} are left out. Choose another model ${where}`, action: "models" });
   }
   checks.push(...searchChecks(providers, searchModel));
+  for (const record of setAside ?? []) {
+    const model = providers.find((provider) => provider.id === record.profileId)?.models.find((item) => item.desktopModelId === record.alias);
+    const when = model?.fallbacks?.length ? `Until ${stamp(new Date(record.until))}, its fallbacks are tried before it. Choose Use again on the Models page to try it first now.`
+      : "It has no fallback, so it is still tried, with one attempt until it answers. Choose Use again on the Models page to give it its retries again.";
+    checks.push({ id: `set-aside:${record.profileId}:${record.alias}`, group, level: "warn", title: `${record.alias} is set aside`, detail: `It failed: ${sentence(record.error)} ${when}`, action: "models" });
+  }
   return checks;
 }
 

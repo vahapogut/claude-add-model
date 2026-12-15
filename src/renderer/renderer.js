@@ -178,6 +178,7 @@ function requestRow(entry, full) {
   if (entry.describedFor) notes.push(`Describes an image for ${entry.describedFor}`);
   if (entry.searchedFor && entry.attempts) notes.push(entry.searchedFor === entry.model ? "Searches the web" : `Searches the web for ${entry.searchedFor}`);
   if (entry.fallbackFrom) notes.push(`Answered in place of ${entry.fallbackFrom}`);
+  if (entry.setAside?.length) notes.push(`${entry.setAside.join(", ")} set aside`);
   if (entry.imagesDescribed) notes.push(`${plural(entry.imagesDescribed, "image")} described`);
   if (entry.imagesLeftOut) notes.push(`${plural(entry.imagesLeftOut, "image")} left out`);
   if (entry.attempts > 1) notes.push(`${entry.attempts} attempts`);
@@ -232,8 +233,24 @@ function renderDashboard() {
   $("recent-empty").classList.toggle("hidden", logs.length > 0);
 }
 
+/** The model's time set aside after failing, while it lasts. */
+const setAsideFor = (profileId, alias) => (state.setAside || []).find((item) => item.profileId === profileId && item.alias === alias && item.until > Date.now());
+const clockTime = (time) => new Date(time).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+let setAsideTimer;
+/** Shows a model as tried first again once its time runs out. */
+function scheduleSetAsideEnd() {
+  clearTimeout(setAsideTimer);
+  const next = Math.min(...(state.setAside || []).map((item) => item.until).filter((until) => until > Date.now()));
+  if (Number.isFinite(next)) setAsideTimer = setTimeout(() => { state.setAside = state.setAside.filter((item) => item.until > Date.now()); renderModels(); }, next - Date.now() + 250);
+}
+async function useAgain(profileId, alias) {
+  state.setAside = await api.useModelAgain(profileId, alias);
+  renderModels();
+  notify(`${alias} is tried first again.`);
+}
+
 function modelRow(profile, model) {
-  const alias = model.desktopModelId; const result = testResults.get(alias); const busy = testing.has(alias);
+  const alias = model.desktopModelId; const result = testResults.get(alias); const busy = testing.has(alias); const aside = setAsideFor(profile.id, alias);
   return h("div", { class: `mm-row${model.enabled ? "" : " off"}`, dataset: { alias } },
     h("div", {},
       h("div", { class: "mm-name" },
@@ -244,10 +261,12 @@ function modelRow(profile, model) {
         model.maxEffort ? tag(`effort up to ${model.maxEffort}`, "yellow") : null,
         model.maxOutputTokens ? tag(`output up to ${formatNumber(model.maxOutputTokens)}`, "yellow") : null,
         model.contextWindow ? tag(`${formatNumber(model.contextWindow)}-token window`, "blue") : null,
-        model.fallbacks?.length ? tag(`falls back to ${model.fallbacks.join(", ")}`, "accent") : null),
+        model.fallbacks?.length ? tag(`falls back to ${model.fallbacks.join(", ")}`, "accent") : null,
+        aside ? h("span", { class: "tag tag-red", text: `Set aside until ${clockTime(aside.until)}`, title: aside.error }) : null),
       h("div", { class: "mm-id" }, h("span", { text: model.upstreamModelId }), ` behaves like ${model.behavesAs}`),
       result ? h("div", { class: `mm-result${result.ok ? "" : " failed"}`, text: result.text }) : null),
     h("div", { class: "btn-row" },
+      aside ? button("Use again", guard(() => useAgain(profile.id, alias)), { action: "use-again" }) : null,
       button(model.enabled ? "Disable" : "Enable", guard(() => patchModel(profile, alias, { enabled: !model.enabled })), { action: "toggle" }),
       button(busy ? "Testing…" : "Test", guard(() => testModel(profile, alias)), { action: "test", disabled: busy }),
       button("Edit", () => openModelModal({ profileId: profile.id, alias }), { action: "edit" }),
@@ -290,6 +309,7 @@ async function saveSearchModel() {
 }
 
 function renderModels() {
+  scheduleSetAsideEnd();
   renderImageModel();
   renderSearchModel();
   const host = $("model-groups"); host.replaceChildren();
@@ -688,7 +708,7 @@ async function disconnectClaudeCode() {
 }
 async function refresh() {
   const [app, presets, logs, claudeCode, usage, update] = await Promise.all([api.getState(), api.getPresets(), api.listLog(), api.getClaudeCodeStatus(), api.listUsage(), api.getUpdateStatus()]);
-  Object.assign(state, { usage, claudeCode, profiles: app.profiles, presets, logs, settings: app.settings, isRunning: app.isRunning, gatewayError: app.gatewayError || "", keyStorageAvailable: app.keyStorageAvailable, port: app.port, launchAtLoginAvailable: app.launchAtLoginAvailable === true });
+  Object.assign(state, { usage, claudeCode, profiles: app.profiles, presets, logs, settings: app.settings, setAside: app.setAside || [], isRunning: app.isRunning, gatewayError: app.gatewayError || "", keyStorageAvailable: app.keyStorageAvailable, port: app.port, launchAtLoginAvailable: app.launchAtLoginAvailable === true });
   $("p-preset").replaceChildren(...presets.map((preset) => h("option", { value: preset.id, text: preset.label })));
   $("app-version").textContent = `Model Bridge ${app.version}`;
   renderSettings(); renderClaudeCode(); renderAll(); applyUpdate(update);
@@ -784,6 +804,7 @@ $("inspect-copy").addEventListener("click", guard(async () => { await navigator.
 $("minimize-window").addEventListener("click", () => api.minimize());
 $("maximize-window").addEventListener("click", () => api.toggleMaximize());
 $("close-window").addEventListener("click", () => api.close());
+api.onSetAside((list) => { state.setAside = list; renderModels(); });
 api.onLog((entry) => {
   state.logs.unshift(entry); if (state.logs.length > 300) state.logs.length = 300; renderDashboard(); renderRequests();
   if ($("sec-usage").classList.contains("active")) guard(refreshUsage)();

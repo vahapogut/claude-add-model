@@ -373,6 +373,10 @@
         <label class="setting"><span class="switch"><input type="checkbox" data-setting="launchAtLogin" /><span class="switch-track"></span></span><span class="setting-copy"><b>Open Model Bridge when you sign in</b><small id="login-hint">It opens in the tray.</small></span></label>
       </div>
       <div class="form-section">
+        <div class="section-head"><div><h3>When a model fails</h3><p>How long to wait for a provider, and how many times to retry it, is set in the provider's window.</p></div></div>
+        <label class="setting"><span class="switch"><input type="checkbox" data-setting="setAsideFailingModels" /><span class="switch-track"></span></span><span class="setting-copy"><b>Set aside a model that keeps failing</b><small>When a model fails a request even after its retries, its fallbacks are tried before it for 1 minute, and for twice as long each time it fails again, up to 15 minutes. It gets one attempt until it answers again. A model with no fallback is still tried. Use again on the Models page ends the time early.</small></span></label>
+      </div>
+      <div class="form-section">
         <div class="section-head"><div><h3>Updates</h3><p>Model Bridge only tells you about a new version. It never downloads or installs one.</p></div></div>
         <label class="setting"><span class="switch"><input type="checkbox" data-setting="checkForUpdates" /><span class="switch-track"></span></span><span class="setting-copy"><b>Check for a new version automatically</b><small>Asks GitHub for the latest release when Model Bridge opens and once a day after that. Nothing about you, your providers, or your usage is sent.</small></span></label>
       </div>

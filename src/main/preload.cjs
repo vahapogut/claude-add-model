@@ -32,6 +32,7 @@ contextBridge.exposeInMainWorld("modelBridge", {
   runSetupCheck: () => call("setup:check"),
   setImageModel: (alias) => call("images:model", alias),
   setSearchModel: (alias) => call("search:model", alias),
+  useModelAgain: (profileId, alias) => call("set-aside:clear", profileId, alias),
   listLog: () => call("log:list"),
   clearLog: () => call("log:clear"),
   getLogDetail: (id) => call("log:detail", id),
@@ -48,5 +49,6 @@ contextBridge.exposeInMainWorld("modelBridge", {
   close: () => call("window:close"),
   onLog: subscribe("log:entry"),
   onStatus: subscribe("gateway:status"),
-  onUpdate: subscribe("update:status")
+  onUpdate: subscribe("update:status"),
+  onSetAside: subscribe("set-aside")
 });

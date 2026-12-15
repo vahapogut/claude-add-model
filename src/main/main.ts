@@ -15,6 +15,7 @@ import { InspectorStore, type RequestDetail } from "../inspector";
 import { redactChecks, runSetupCheck, setupReport, type ProviderState, type SetupInput } from "../setup-check";
 import { chooseImageModel } from "../images";
 import { chooseSearchModel, searchKind } from "../web-search";
+import { Cooldowns } from "../cooldown";
 
 const GATEWAY_PORT = 4317;
 const MAX_LOG_ENTRIES = 300;
@@ -36,6 +37,8 @@ let logs: RequestLogEntry[] = [];
 const inspector = new InspectorStore();
 /** Totals per day and model. Unlike the request list above, these are kept between runs. */
 const usage = new UsageHistory(join(app.getPath("userData"), "usage.json"));
+/** Models set aside after failing. Kept while the app runs, also when the gateway is stopped and started. */
+const cooldowns = new Cooldowns(() => mainWindow?.webContents.send("set-aside", cooldowns.list()));
 /** Looks for a newer release at start and once a day while the setting is on. A test run points it at its own server. */
 const updates = new UpdateChecker({
   currentVersion: APP_VERSION,
@@ -202,7 +205,7 @@ async function startGatewayNow(): Promise<void> {
   if (gateway) return;
   try {
     activeProfiles = await resolveEnabledProfiles();
-    gateway = await startGateway({ port: GATEWAY_PORT, gatewayToken: await getLocalGatewayState(), profiles: () => activeProfiles, inspect: () => settings.inspectRequests, imageModel: () => settings.imageModel, searchModel: () => settings.searchModel, onLog: pushLog });
+    gateway = await startGateway({ port: GATEWAY_PORT, gatewayToken: await getLocalGatewayState(), profiles: () => activeProfiles, inspect: () => settings.inspectRequests, imageModel: () => settings.imageModel, searchModel: () => settings.searchModel, cooldowns: () => settings.setAsideFailingModels ? cooldowns : undefined, onLog: pushLog });
     gatewayError = "";
   } catch (error) {
     gatewayError = isErrno(error, "EADDRINUSE") ? `Port ${GATEWAY_PORT} is already in use by another program.` : messageOf(error);
@@ -264,6 +267,7 @@ function registerIpc(): void {
       port: GATEWAY_PORT,
       keyStorageAvailable: secureStorageAvailable(),
       settings,
+      setAside: cooldowns.list(),
       version: APP_VERSION,
       launchAtLoginAvailable: app.isPackaged
     };
@@ -298,6 +302,8 @@ function registerIpc(): void {
   ipcMain.handle("profile:save", async (event, payload: unknown) => {
     assertTrusted(event);
     const profile = await saveProfile(payload);
+    // A provider that was changed gets tried first again.
+    cooldowns.clearProfile(profile.id);
     await syncProfiles();
     return { profile, profiles: await publicProfiles() };
   });
@@ -305,6 +311,7 @@ function registerIpc(): void {
   ipcMain.handle("profile:toggle", async (event, id: string, enabled: boolean) => {
     assertTrusted(event);
     await setProfileEnabled(id, enabled === true);
+    cooldowns.clearProfile(id);
     await syncProfiles();
     return publicProfiles();
   });
@@ -312,6 +319,7 @@ function registerIpc(): void {
   ipcMain.handle("profile:delete", async (event, id: string) => {
     assertTrusted(event);
     await deleteProfile(id);
+    cooldowns.clearProfile(id);
     await syncProfiles();
     return publicProfiles();
   });
@@ -438,6 +446,14 @@ function registerIpc(): void {
     return settings;
   });
 
+  // Use again: the model is tried first, with its retries, at once.
+  ipcMain.handle("set-aside:clear", (event, profileId: unknown, alias: unknown) => {
+    assertTrusted(event);
+    if (typeof profileId !== "string" || typeof alias !== "string") throw new Error("The model to use again is invalid.");
+    cooldowns.clear(profileId, alias);
+    return cooldowns.list();
+  });
+
   ipcMain.handle("setup:check", async (event) => { assertTrusted(event); return checkSetup(); });
 
   ipcMain.handle("log:list", (event) => { assertTrusted(event); return logs; });
@@ -454,6 +470,7 @@ function registerIpc(): void {
     if (!checkedBefore && settings.checkForUpdates) void updates.check();
     // Switching the inspector off deletes every request's contents kept so far.
     if (!settings.inspectRequests) { inspector.clear(); logs = logs.map(({ hasDetail: _, ...entry }) => entry); }
+    if (!settings.setAsideFailingModels) cooldowns.clearAll();
     return settings;
   });
 
@@ -528,6 +545,7 @@ async function checkSetup() {
     claudeCode: await readClaudeCodeConnection(target, token),
     imageModel: settings.imageModel,
     searchModel: settings.searchModel,
+    setAside: cooldowns.list(),
     logs
   };
   const result = runSetupCheck(input);

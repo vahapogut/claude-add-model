@@ -55,7 +55,7 @@ It is the sister project of [antigravity-add-model](https://github.com/vahapogut
 | **Per-model limits** | The Claude model it behaves like, the highest effort level, and whether a 1M-context variant is offered. An output token limit and a context window keep each request within what a smaller model accepts. |
 | **Images for models that cannot read them** | Switch off **Reads images** for a model that cannot read images, and choose one of your models under **Describe images with**. Each image sent to it is then described by that model, and the description goes in its place. With no model chosen, a note says the image was left out, so the provider does not answer with an error. |
 | **Web search for your models** | Claude Code's web search runs only on Anthropic's API. Choose one of your models whose provider can search (OpenAI with the Responses format, Anthropic, Google Gemini, or OpenRouter) under **Search the web with**, and Claude Code's searches run on it, with the pages it found as links. A model whose own provider can search does its own searches. Any other model answers that no search was done, instead of answering from memory. |
-| **Retries and fallbacks** | Network errors, rate limits, and server errors are retried. If a model keeps failing before it starts answering, up to three fallback models are tried in order, across providers. |
+| **Retries and fallbacks** | Network errors, rate limits, and server errors are retried. If a model keeps failing before it starts answering, up to three fallback models are tried in order, across providers. A model that still fails is [set aside](#when-a-model-fails) for a minute, longer if it fails again, so its fallbacks answer without waiting for it. |
 | **Models for each Claude Code job** | Choose which of your models Claude Code uses for new sessions, subagents, background tasks, and when something asks for `sonnet`, `opus`, or `fable`. Requests for a model that no route answers are listed as **Not routed**. |
 | **Request settings** | Extra request headers, response timeout, and retry count for each provider. |
 | **Provider list export and import** | **Export list** saves your providers and models to a file without any API key. **Import list** adds what is missing from such a file, on this or another computer, after showing you the addresses it would add. Nothing you already have is changed. |
@@ -99,6 +99,10 @@ The app screenshots show demo data and are produced by `npm run e2e`, which driv
 **What a request contained**
 
 ![Request contents window on its Sent to provider part: the request sent to LM Studio, which answered HTTP 503 twice, then the one sent to Ollama, which answered](assets/request-inspector.png)
+
+**A model set aside after failing**
+
+![Models page with Llama 3.3 70B on a vLLM workstation marked Set aside until 14:44, with a Use again button, and falling back to qwen3-coder](assets/set-aside.png)
 
 **Setup check**
 
@@ -271,6 +275,19 @@ On the **Models** page, choose which of your models searches under **Search the 
 - Domain limits that Claude Code sets for a search are not passed on.
 - Checked with Claude Code v2.1.345 on Windows, through the gateway against simulated providers: the search reached the chosen model, Claude Code passed the pages it named to its model as links, and with no model chosen its model was told that no search was done. No real provider's search was tried.
 
+## When a model fails
+
+Each provider's window sets how long to wait for a response and how many times to retry. When a model still fails after its retries, its fallbacks are tried, and Model Bridge sets the model aside so the next requests do not wait for it again:
+
+- For 1 minute, its fallbacks are tried before it. Each time it fails again after that, the time doubles, up to 15 minutes.
+- Until it answers again, it gets one attempt instead of its retries. When it answers, it is tried first with its retries again.
+- A model with no fallback is still tried, with one attempt, so a request is never left without a model.
+- Only trouble at the provider counts: no answer, a timeout, a rate limit, or a server error. A wrong key, a refused request, or a request the client closed does not.
+
+The **Models** page marks the model **Set aside until** the time it ends, with the error in the tag's tooltip, and **Use again** ends the time early. **Requests** notes each model that was passed over, and **Setup check** lists the models set aside. Saving, switching, or deleting a provider ends the time for its models. Times are kept in memory only, so they end when Model Bridge quits.
+
+To always try each model in its order, switch off **Set aside a model that keeps failing** in **Settings**.
+
 ## See what a request contained
 
 When a model answers badly or fails, switch on **Keep contents** on the **Requests** page. Each request made while it is on gets a **View** button with four parts:
@@ -293,7 +310,7 @@ When something does not answer, open **Setup check**. It runs each time the page
 | Part | What it checks |
 |---|---|
 | Gateway | Whether the gateway runs and answers on `127.0.0.1:4317`, and whether the system keychain can protect keys. |
-| Providers and models | How many models clients can use, a provider that has no API key or whose saved key cannot be read on this computer, a fallback model that cannot be used, models that cannot read images while no usable model describes them, and models that cannot search the web while no model searches for them, or a chosen one that cannot search. |
+| Providers and models | How many models clients can use, a provider that has no API key or whose saved key cannot be read on this computer, a fallback model that cannot be used, models that cannot read images while no usable model describes them, and models that cannot search the web while no model searches for them, or a chosen one that cannot search, and models [set aside](#when-a-model-fails) after failing. |
 | Claude Code | Whether its settings file can be read and points at Model Bridge with the current gateway key, whether the model chosen for each job can be used, and whether the file holds the models chosen here. |
 | Claude Desktop | Model Bridge cannot read Claude Desktop's settings, so it shows when the latest request from a client other than Claude Code CLI or IDE arrived. |
 | Recent requests | Requests for a model no route answers, and a provider whose latest request failed. |

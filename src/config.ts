@@ -86,6 +86,8 @@ export interface RequestLogEntry {
   imagesDescribed?: number;
   /** Images replaced by a note saying why there is no description. */
   imagesLeftOut?: number;
+  /** Aliases of models set aside after failing that were passed over for this request. */
+  setAside?: string[];
   /** A web search Claude Code asked of the model with this alias: run by this entry's model, or answered with why none was done. */
   searchedFor?: string;
 }
@@ -101,6 +103,8 @@ export interface AppSettings {
   checkForUpdates: boolean;
   /** Keep the contents of the latest requests in memory for the Requests page. */
   inspectRequests: boolean;
+  /** Try a model that keeps failing after its fallbacks for a while. */
+  setAsideFailingModels: boolean;
   claudeCodeModels: ClaudeCodeModels;
   /** Alias of the model that describes images for models that cannot read them. */
   imageModel?: string;
@@ -131,6 +135,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   liveDiscovery: false,
   checkForUpdates: true,
   inspectRequests: false,
+  setAsideFailingModels: true,
   claudeCodeModels: {}
 };
 

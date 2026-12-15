@@ -12,6 +12,8 @@ const { startGateway, desktopGatewayModelId } = require(path.join(__dirname, "..
 const GW = 43991, UP = 43992, TOKEN = "smoke-token";
 const seen = [];
 const counters = {};
+// While on, the fake provider's rel-down models answer 503, as a provider that is down does.
+const outage = { on: true };
 let passed = 0;
 const check = (name, fn) => Promise.resolve().then(fn).then(() => { passed++; console.log(`  ok  ${name}`); }, (error) => { console.error(`FAIL  ${name}\n      ${error.message}`); process.exitCode = 1; });
 
@@ -28,6 +30,9 @@ const upstream = http.createServer((req, res) => {
     if (req.url.startsWith("/oa/")) {
       const hits = (counters[body.model] = (counters[body.model] || 0) + 1);
       if (body.model === "down") return json(500, { error: { message: "boom" } });
+      if (body.model.startsWith("rel-down") && outage.on) return json(503, { error: { message: "overloaded" } });
+      if (body.model === "rel-auth") return json(401, { error: { message: "Invalid API key" } });
+      if (body.model === "rel-bad") return json(400, { error: { message: "tools.0.input_schema is invalid" } });
       if (body.model === "overflow") return json(400, { error: { message: "This model's maximum context length is 8192 tokens." } });
       if (body.model === "flaky" && hits <= 2) return json(503, { error: { message: "busy" } });
       if (body.model === "no-usage-opt" && body.stream_options) return json(400, { error: { message: "Unrecognized request argument supplied: stream_options" } });
@@ -135,7 +140,8 @@ const lastSeen = () => seen[seen.length - 1];
   let inspecting = false;
   let imageModel;
   let searchModel;
-  const gateway = await startGateway({ port: GW, gatewayToken: TOKEN, profiles: () => profiles, inspect: () => inspecting, imageModel: () => imageModel, searchModel: () => searchModel, onLog: (entry, detail) => { logs.push(entry); if (detail) details.set(entry.id, detail); } });
+  let cooldowns;
+  const gateway = await startGateway({ port: GW, gatewayToken: TOKEN, profiles: () => profiles, inspect: () => inspecting, imageModel: () => imageModel, searchModel: () => searchModel, cooldowns: () => cooldowns, onLog: (entry, detail) => { logs.push(entry); if (detail) details.set(entry.id, detail); } });
 
   await check("rejects a wrong gateway key and accepts x-api-key", async () => {
     assert.equal((await call("/v1/models", null, { authorization: "Bearer nope" })).status, 401);
@@ -724,6 +730,146 @@ const lastSeen = () => seen[seen.length - 1];
   profiles.splice(profiles.indexOf(searchers[0]), searchers.length);
   searchModel = undefined;
 
+  // ---------- a model that keeps failing is set aside ----------
+  const cooldownModule = () => require(path.join(__dirname, "..", "dist", "cooldown.js"));
+  await check("set aside: a failing model is set aside for 1 minute, doubling each time it fails again after that, up to 15 minutes", () => {
+    let now = 1_000_000; let changes = 0;
+    const store = new (cooldownModule().Cooldowns)(() => changes++, () => now);
+    const lengths = [];
+    for (let failure = 0; failure < 6; failure++) {
+      const record = store.failed("p", "m", `failure ${failure}`);
+      lengths.push((record.until - now) / 60_000);
+      assert.deepEqual([record.profileId, record.alias, record.failures, record.error], ["p", "m", failure + 1, `failure ${failure}`]);
+      assert.deepEqual([store.isSetAside("p", "m"), store.failedLast("p", "m")], [true, true]);
+      now = record.until;
+      assert.deepEqual([store.isSetAside("p", "m"), store.failedLast("p", "m")], [false, true], "once the time runs out the model is tried again, with one attempt");
+    }
+    assert.deepEqual(lengths, [1, 2, 4, 8, 15, 15]);
+    assert.equal(changes, 6);
+  });
+  await check("set aside: a failure while the model is already set aside does not make the time longer", () => {
+    let now = 5_000_000;
+    const store = new (cooldownModule().Cooldowns)(undefined, () => now);
+    const first = store.failed("p", "m", "timed out");
+    now += 10_000;
+    const second = store.failed("p", "m", "unreachable");
+    assert.deepEqual([second.until, second.failures, second.error], [first.until, 1, "unreachable"]);
+    second.until = 0;
+    assert.equal(store.isSetAside("p", "m"), true, "the record handed back is a copy");
+  });
+  await check("set aside: answering again, Use again and saving the provider end it; the list holds only models still set aside", () => {
+    let now = 9_000_000; let changes = 0;
+    const store = new (cooldownModule().Cooldowns)(() => changes++, () => now);
+    store.failed("p", "late", "x"); now -= 30_000;
+    store.failed("p", "soon", "x"); now += 20_000;
+    store.failed("q", "other", "y"); now += 10_000;
+    assert.deepEqual(store.list().map((item) => item.alias), ["soon", "other", "late"], "soonest to end first");
+    store.list()[0].alias = "changed";
+    assert.equal(store.list()[0].alias, "soon", "the list is a copy");
+    changes = 0;
+    store.succeeded("p", "late");
+    store.succeeded("p", "never-failed");
+    assert.deepEqual([store.failedLast("p", "late"), changes], [false, 1], "only a change is announced");
+    assert.deepEqual([store.clear("q", "other"), store.clear("q", "other"), changes], [true, false, 2]);
+    store.failed("q", "kept", "z");
+    store.clearProfile("p");
+    assert.deepEqual(store.list().map((item) => `${item.profileId}/${item.alias}`), ["q/kept"]);
+    changes = 0;
+    store.clearProfile("p");
+    assert.equal(changes, 0);
+    store.failed("p", "ended", "w"); now += 60_000;
+    assert.deepEqual(store.list().map((item) => item.alias), [], "a model whose time ran out is not listed");
+    assert.equal(store.failedLast("p", "ended"), true);
+    changes = 0;
+    store.clearAll();
+    assert.deepEqual([store.failedLast("q", "kept"), store.failedLast("p", "ended"), changes], [false, false, 1]);
+    store.clearAll();
+    assert.equal(changes, 1);
+  });
+
+  let clock = 50_000_000;
+  const asideChanges = [];
+  let asideStore;
+  const aside = () => (asideStore ??= new (cooldownModule().Cooldowns)(() => asideChanges.push(asideStore.list().length), () => clock));
+  const unreliable = [
+    { profile: { id: "p20", providerId: "custom", label: "Shaky", apiFormat: "openai", auth: "none", enabled: true, maxRetries: 2, upstreamBaseUrl: `http://127.0.0.1:${UP}/oa/v1`, models: [
+      route("rel-a", "rel-down-a", { fallbacks: ["rel-b"] }), route("rel-b", "plain"), route("rel-solo", "rel-down-solo"),
+      route("rel-auth", "rel-auth", { fallbacks: ["rel-b"] }), route("rel-bad", "rel-bad", { fallbacks: ["rel-b"] }), route("rel-slow", "search-slow", { fallbacks: ["rel-b"] }),
+      route("rel-back", "rel-down-back", { fallbacks: ["rel-a"] })] } },
+    { profile: { id: "p21", providerId: "custom", label: "Gone", apiFormat: "openai", auth: "none", enabled: true, maxRetries: 1, upstreamBaseUrl: "http://127.0.0.1:43979/v1", models: [route("rel-gone", "gone", { fallbacks: ["rel-b"] })] } }
+  ];
+  profiles.push(...unreliable);
+  const hits = (model) => counters[model] || 0;
+  await check("set aside: a model that fails even after its retries is set aside, and the next request goes to its fallback without waiting on it", async () => {
+    cooldowns = aside();
+    const first = await call("/v1/messages", request("rel-a", false));
+    let entry = logs[logs.length - 1];
+    assert.deepEqual([first.status, entry.model, entry.fallbackFrom, entry.attempts, hits("rel-down-a"), "setAside" in entry], [200, "rel-b", "rel-a", 4, 3, false]);
+    assert.deepEqual(aside().list(), [{ profileId: "p20", alias: "rel-a", until: clock + 60_000, failures: 1, error: "Shaky: overloaded" }]);
+    assert.deepEqual(asideChanges, [1]);
+    const second = await call("/v1/messages", request("rel-a", true));
+    entry = logs[logs.length - 1];
+    assert.deepEqual([second.status, second.events[0].message.model, entry.model, entry.fallbackFrom, entry.attempts, hits("rel-down-a"), entry.setAside], [200, "rel-b", "rel-b", "rel-a", 1, 3, ["rel-a"]]);
+  });
+  await check("set aside: when the time runs out the model gets one attempt, and failing again sets it aside for twice as long", async () => {
+    clock += 60_000;
+    await call("/v1/messages", request("rel-a", false));
+    const entry = logs[logs.length - 1];
+    assert.deepEqual([entry.model, entry.attempts, hits("rel-down-a"), "setAside" in entry], ["rel-b", 2, 4, false]);
+    assert.deepEqual(aside().list().map((item) => [item.alias, item.failures, item.until - clock]), [["rel-a", 2, 120_000]]);
+  });
+  await check("set aside: a model set aside is still tried after its fallbacks, and comes back once it answers", async () => {
+    // rel-back falls back to rel-a, which is set aside: rel-back fails, then rel-a is tried last instead of not at all.
+    outage.on = false;
+    await call("/v1/messages", request("rel-back", false));
+    let entry = logs[logs.length - 1];
+    assert.deepEqual([entry.model, "fallbackFrom" in entry, "setAside" in entry, entry.attempts], ["rel-back", false, false, 1], "rel-a comes after rel-back anyway, so it is not passed over");
+    outage.on = true;
+    const before = hits("rel-down-a");
+    await call("/v1/messages", request("rel-back", false));
+    entry = logs[logs.length - 1];
+    assert.deepEqual([entry.status, entry.model, entry.fallbackFrom, "setAside" in entry, hits("rel-down-a") - before], [503, "rel-a", "rel-back", false, 1]);
+    assert.deepEqual(aside().list().map((item) => [item.alias, item.failures, item.until - clock]), [["rel-back", 1, 60_000], ["rel-a", 2, 120_000]], "failing while set aside does not double the time");
+    clock += 120_000; outage.on = false;
+    await call("/v1/messages", request("rel-a", false));
+    entry = logs[logs.length - 1];
+    assert.deepEqual([entry.model, "fallbackFrom" in entry, aside().failedLast("p20", "rel-a")], ["rel-a", false, false]);
+    outage.on = true;
+  });
+  await check("set aside: a model with no fallback is still tried every time, with one attempt while it keeps failing", async () => {
+    const first = await call("/v1/messages", request("rel-solo", false));
+    assert.deepEqual([first.status, hits("rel-down-solo"), aside().isSetAside("p20", "rel-solo")], [503, 3, true]);
+    const second = await call("/v1/messages", request("rel-solo", false));
+    const entry = logs[logs.length - 1];
+    assert.deepEqual([second.status, second.json.error.message, hits("rel-down-solo"), entry.attempts, "setAside" in entry], [503, "Shaky: overloaded", 4, 1, false]);
+  });
+  await check("set aside: an unreachable provider sets its model aside", async () => {
+    await call("/v1/messages", request("rel-gone", false));
+    const entry = logs[logs.length - 1];
+    assert.deepEqual([entry.model, entry.fallbackFrom], ["rel-b", "rel-gone"]);
+    assert.equal(aside().list().find((item) => item.alias === "rel-gone").error, "Gone: The provider could not be reached.");
+  });
+  await check("set aside: a wrong key, a request the provider refuses and a closed request do not set a model aside", async () => {
+    await call("/v1/messages", request("rel-auth", false));
+    await call("/v1/messages", request("rel-bad", false));
+    assert.deepEqual(logs.slice(-2).map((entry) => [entry.model, entry.fallbackFrom]), [["rel-b", "rel-auth"], ["rel-b", "rel-bad"]]);
+    await fetch(`http://127.0.0.1:${GW}/v1/messages`, { method: "POST", headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" }, body: JSON.stringify(request("rel-slow", false)), signal: AbortSignal.timeout(200) }).catch(() => {});
+    for (let waited = 0; logs[logs.length - 1].status !== 499 && waited < 3000; waited += 50) await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(logs[logs.length - 1].status, 499);
+    assert.deepEqual(["rel-auth", "rel-bad", "rel-slow"].map((alias) => aside().failedLast("p20", alias)), [false, false, false]);
+  });
+  await check("set aside: with the setting off, every model is tried in order with its retries", async () => {
+    aside().clearAll(); aside().failed("p20", "rel-a", "earlier");
+    cooldowns = undefined;
+    const before = hits("rel-down-a");
+    await call("/v1/messages", request("rel-a", false));
+    const entry = logs[logs.length - 1];
+    assert.deepEqual([entry.model, entry.attempts, hits("rel-down-a") - before, "setAside" in entry], ["rel-b", 4, 3, false]);
+    assert.deepEqual(aside().list().map((item) => [item.alias, item.error]), [["rel-a", "earlier"]], "the store is not used");
+  });
+  profiles.splice(profiles.indexOf(unreliable[0]), unreliable.length);
+  cooldowns = undefined;
+
   // ---------- usage and cost on each logged request ----------
   await check("usage: a request logs cached tokens and an estimated cost from the model's prices", async () => {
     await call("/v1/messages", request("oa-plain", false));
@@ -1145,6 +1291,18 @@ const lastSeen = () => seen[seen.length - 1];
     // Many names make a long title, so it counts them; the detail still names each.
     const many = checkOf(runCheck({ ...base, providers: [{ id: "m", label: "LM Studio", enabled: true, key: "not-needed", apiFormat: "openai", models: ["a", "b", "c", "d"].map((alias) => model(alias)) }] }), "web-search");
     assert.deepEqual([many.title, many.detail], ["Web searches asked of 4 models are not done", "a, b, c and d cannot search the web, and no model is chosen to search for them. Choose one under Search the web with on the Models page."]);
+  });
+  await check("setup check: a model set aside after failing is a problem, says until when, and what Use again does", () => {
+    const until = new Date(2026, 11, 15, 21, 40).getTime();
+    const result = runCheck({ searchModel: "kimi", setAside: [
+      { profileId: "a", alias: "phi", until, failures: 1, error: "Ollama: overloaded" },
+      { profileId: "b", alias: "kimi", until, failures: 2, error: "OpenRouter: The provider did not answer in time." }] });
+    assert.deepEqual([result.overall, problems(result)], ["partly", ["warn set-aside:a:phi", "warn set-aside:b:kimi"]]);
+    const phi = checkOf(result, "set-aside:a:phi");
+    assert.deepEqual([phi.group, phi.title, phi.action], ["Providers and models", "phi is set aside", "models"]);
+    assert.equal(phi.detail, "It failed: Ollama: overloaded. Until 2026-12-15 21:40, its fallbacks are tried before it. Choose Use again on the Models page to try it first now.");
+    assert.equal(checkOf(result, "set-aside:b:kimi").detail, "It failed: OpenRouter: The provider did not answer in time. It has no fallback, so it is still tried, with one attempt until it answers. Choose Use again on the Models page to give it its retries again.");
+    assert.equal(runCheck({ searchModel: "kimi", setAside: [] }).overall, "ready");
   });
   await check("setup check: a fallback that cannot be used is named, and so is each one", () => {
     const providers = [
