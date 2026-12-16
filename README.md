@@ -14,6 +14,7 @@
   <a href="#installation"><img src="https://img.shields.io/badge/Node.js-22%2B-339933?logo=nodedotjs&logoColor=white" alt="Node.js 22 or newer"></a>
   <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-4c1?logo=electron&logoColor=white" alt="Windows, macOS, and Linux">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-2563eb" alt="Apache License 2.0"></a>
+  <a href="https://github.com/sponsors/vahapogut"><img src="https://img.shields.io/badge/Sponsor-GitHub-ea4aaa?logo=githubsponsors&logoColor=white" alt="Sponsor on GitHub"></a>
 </p>
 
 <p align="center"><strong>English</strong> · <a href="README_zh.md">简体中文</a> · <a href="README_es.md">Español</a> · <a href="README_tr.md">Türkçe</a> · <a href="README_ru.md">Русский</a> · <a href="README_hi.md">हिन्दी</a> · <a href="README_ar.md">العربية</a></p>
@@ -394,6 +395,10 @@ src/renderer/      the window
 - [OpenAI Chat Completions API](https://platform.openai.com/docs/api-reference/chat/create)
 - [OpenAI Responses API](https://platform.openai.com/docs/api-reference/responses/create)
 - [Gemini content generation API](https://ai.google.dev/api/generate-content)
+
+## Support the project
+
+Model Bridge is free and open source. If it saves you time or money, you can support its development on [GitHub Sponsors](https://github.com/sponsors/vahapogut), monthly or once, with any amount you choose. A star on the repository helps too.
 
 ## License
 

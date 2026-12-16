@@ -14,6 +14,7 @@
   <a href="#instalación"><img src="https://img.shields.io/badge/Node.js-22%2B-339933?logo=nodedotjs&logoColor=white" alt="Node.js 22 o posterior"></a>
   <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-4c1?logo=electron&logoColor=white" alt="Windows, macOS, Linux">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-2563eb" alt="Licencia Apache 2.0"></a>
+  <a href="https://github.com/sponsors/vahapogut"><img src="https://img.shields.io/badge/Sponsor-GitHub-ea4aaa?logo=githubsponsors&logoColor=white" alt="Patrocinar en GitHub"></a>
 </p>
 
 <p align="center"><a href="README.md">English</a> · <a href="README_zh.md">简体中文</a> · <strong>Español</strong> · <a href="README_tr.md">Türkçe</a> · <a href="README_ru.md">Русский</a> · <a href="README_hi.md">हिन्दी</a> · <a href="README_ar.md">العربية</a></p>
@@ -121,6 +122,10 @@ npm run dev
 - [Configuración del gateway de Claude Desktop](https://claude.com/docs/third-party/claude-desktop/gateway)
 - [Guía de compatibilidad de gateways de Claude Code](https://code.claude.com/docs/en/llm-gateway-protocol)
 - [Configuración de modelos de Claude Code](https://code.claude.com/docs/en/model-config)
+
+## Apoya el proyecto
+
+Model Bridge es gratuito y de código abierto. Si te ahorra tiempo o dinero, puedes apoyar su desarrollo en [GitHub Sponsors](https://github.com/sponsors/vahapogut), cada mes o una sola vez, con la cantidad que elijas. Dar una estrella al repositorio también ayuda.
 
 ## Licencia
 

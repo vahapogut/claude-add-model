@@ -14,6 +14,7 @@
   <a href="#安装"><img src="https://img.shields.io/badge/Node.js-22%2B-339933?logo=nodedotjs&logoColor=white" alt="Node.js 22 或更高版本"></a>
   <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-4c1?logo=electron&logoColor=white" alt="Windows, macOS, Linux">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-2563eb" alt="Apache 2.0 许可证"></a>
+  <a href="https://github.com/sponsors/vahapogut"><img src="https://img.shields.io/badge/Sponsor-GitHub-ea4aaa?logo=githubsponsors&logoColor=white" alt="在 GitHub 上赞助"></a>
 </p>
 
 <p align="center"><a href="README.md">English</a> · <strong>简体中文</strong> · <a href="README_es.md">Español</a> · <a href="README_tr.md">Türkçe</a> · <a href="README_ru.md">Русский</a> · <a href="README_hi.md">हिन्दी</a> · <a href="README_ar.md">العربية</a></p>
@@ -121,6 +122,10 @@ npm run dev
 - [Claude Desktop 网关设置](https://claude.com/docs/third-party/claude-desktop/gateway)
 - [Claude Code 网关兼容指南](https://code.claude.com/docs/en/llm-gateway-protocol)
 - [Claude Code 模型配置](https://code.claude.com/docs/en/model-config)
+
+## 支持本项目
+
+Model Bridge 免费且开源。如果它为你节省了时间或费用，可以通过 [GitHub Sponsors](https://github.com/sponsors/vahapogut) 支持开发，按月或一次性均可，金额自选。给仓库点个 Star 也是很大的支持。
 
 ## 许可证
 
