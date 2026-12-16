@@ -26,6 +26,7 @@ const emptyUsage = () => Object.fromEntries(USAGE_COUNTS.map((field) => [field, 
 const state = { update: { available: false }, usage: [], profiles: [], presets: [], logs: [], settings: {}, isRunning: false, gatewayError: "", keyStorageAvailable: false, port: 4317, launchAtLoginAvailable: false, claudeCode: { connected: false, settingsPath: "" } };
 const testResults = new Map(); // alias -> { ok, text }
 const testing = new Set(); // aliases with a test in flight
+const balances = new Map(); // provider id -> { checking } | { result } | { error }, from the last balance check
 const picked = new Set(); // provider model IDs ticked in the fetch list
 let fetched = []; // [{ id, added }] from the last fetch
 let query = "";
@@ -96,6 +97,8 @@ async function saveProfileWith(profile, overrides = {}) {
     upstreamBaseUrl: profile.upstreamBaseUrl, models: profile.models, headers: profile.headers || {}, timeoutSec: profile.timeoutSec ?? "",
     maxRetries: profile.maxRetries ?? "", secret: "", enabled: profile.enabled, ...overrides
   });
+  // A balance read with another key, or at another address, no longer applies.
+  if (overrides.secret || (overrides.upstreamBaseUrl !== undefined && overrides.upstreamBaseUrl !== profile.upstreamBaseUrl)) balances.delete(profile.id);
   state.profiles = result.profiles; renderAll();
   return result.profile;
 }
@@ -144,7 +147,7 @@ async function toggleGroup(profile) {
 }
 async function deleteProvider(profile) {
   if (!window.confirm(`Delete ${profile.label} and its ${plural(profile.models.length, "model")}? The saved API key is deleted too.`)) return;
-  state.profiles = await api.deleteProfile(profile.id); renderAll();
+  state.profiles = await api.deleteProfile(profile.id); balances.delete(profile.id); renderAll();
   notify(`Deleted ${profile.label}.`);
 }
 
@@ -337,6 +340,29 @@ function renderModels() {
   if (query && !shown) host.append(h("p", { class: "mm-none", text: `No model matches "${query}".` }));
 }
 
+/** Money as the provider counts it. Amounts under one keep four decimals, so a little credit does not read as nothing. */
+const formatMoney = ({ amount, currency }) => amount.toLocaleString("en-US", { style: "currency", currency, minimumFractionDigits: 2, maximumFractionDigits: amount !== 0 && Math.abs(amount) < 1 ? 4 : 2 });
+const BALANCE_LABELS = { account: "Balance", "key-limit": "Key limit left", "key-spent": "Spent by this key" };
+async function checkBalance(profile) {
+  const check = { checking: true }; balances.set(profile.id, check); renderProviders();
+  let outcome;
+  try { outcome = { result: await api.checkBalance(profile.id) }; } catch (error) { outcome = { error: error.message || "The balance could not be checked." }; }
+  // Saving or deleting the provider meanwhile drops the check.
+  if (balances.get(profile.id) === check) { balances.set(profile.id, outcome); renderProviders(); }
+}
+function balanceRow(profile) {
+  const balance = balances.get(profile.id) ?? {}; const result = balance.result;
+  const value = balance.checking ? "Checking…" : balance.error ? balance.error : result
+    ? `${result.amounts.map(formatMoney).join(", ")}${result.empty ? ", not enough for requests" : ""} · ${clockTime(result.checkedAt)}` : "Not checked";
+  const tone = balance.error ? " bad" : result?.empty ? " warn" : result ? "" : " muted";
+  return [
+    h("div", { class: "pc-balance" },
+      h("span", { class: "pc-balance-label", text: result ? BALANCE_LABELS[result.kind] : "Balance" }),
+      h("span", { class: `pc-balance-value${tone}`, text: value }),
+      button(result || balance.error ? "Check again" : "Check balance", guard(() => checkBalance(profile)), { small: true, action: "balance", disabled: balance.checking === true })),
+    result && result.kind !== "account" ? h("div", { class: "pc-hint", text: "OpenRouter shows the account's credits only to a management key, so this is what the key itself may still spend or has spent." }) : null
+  ];
+}
 function providerCard(profile) {
   const listed = profile.models.filter((model) => model.enabled).length; const noAuth = profile.auth === "none"; const keyless = needsKey(profile);
   const keyInput = h("input", { class: "input", type: "password", autocomplete: "new-password", disabled: noAuth, placeholder: noAuth ? "No API key required" : profile.hasKey ? "Configured — leave empty to keep" : "Enter API key", "aria-label": `${profile.label} API key` });
@@ -348,6 +374,7 @@ function providerCard(profile) {
   return h("div", { class: `provider-config-card${profile.enabled ? "" : " off"}`, dataset: { id: profile.id } },
     h("h4", {}, h("span", { class: "pc-emblem", text: profile.label.slice(0, 2).toUpperCase() }), h("span", { class: "pc-name", text: profile.label }), tag(FORMAT_NAMES[profile.apiFormat] || profile.apiFormat, "accent")),
     h("div", { class: `pc-meta${keyless ? " warn" : ""}`, text: `${keyless ? `API key missing · ${plural(profile.models.length, "model")} not listed` : `${listed} of ${plural(profile.models.length, "model")} listed`}${profile.enabled ? "" : ", provider disabled"}` }),
+    profile.checksBalance ? balanceRow(profile) : null,
     h("label", {}, "API key", h("small", { class: profile.hasKey ? "ok" : "", text: noAuth ? "not required" : profile.hasKey ? "✓ configured" : "○ not set" })),
     keyInput,
     h("label", {}, "Base URL"),
@@ -563,6 +590,7 @@ async function saveProvider(thenFetch) {
     auth: $("p-auth").value, upstreamBaseUrl: $("p-url").value.trim(), secret: $("p-secret").value, headers: parseHeaders($("p-headers").value),
     timeoutSec: $("p-timeout").value, maxRetries: $("p-retries").value, models: existing?.models ?? [], enabled: existing?.enabled ?? true
   });
+  balances.delete(result.profile.id);
   state.profiles = result.profiles; hideModals(); renderAll();
   notify(`Saved ${result.profile.label}.`);
   if (thenFetch) openModelModal({ profileId: result.profile.id, fetch: true });

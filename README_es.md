@@ -45,6 +45,7 @@ Este proyecto es independiente, no está afiliado a Anthropic ni cuenta con su r
 | Inspector de solicitudes | Activa **Keep contents** en la página **Requests** para leer lo que contenía una solicitud: la solicitud del cliente, la que se envió a cada modelo probado tras la traducción, la respuesta del proveedor y la respuesta que recibió el cliente, con un stream unido en un solo mensaje. Desactivado por defecto y solo en memoria. Las claves se ocultan y los datos base64 se omiten. |
 | Comprobación de la configuración | Una página indica si Model Bridge está **Ready**, **Partly ready** o **Not ready**, revisando el gateway, el almacén de claves, la clave de cada proveedor, los modelos alternativos, el archivo de configuración de Claude Code y las últimas solicitudes. Cada problema tiene un botón que abre la página donde se corrige. **Copy report** copia el resultado sin ninguna clave y **Test every model** envía una solicitud breve a cada modelo. |
 | Uso y coste estimado | Totales por día y modelo (solicitudes, errores y tokens) guardados en tu equipo durante 365 días. Con los precios del modelo se muestra un coste estimado. Nunca se guardan los mensajes ni las respuestas. |
+| Saldo del proveedor | En la página **Providers**, **Check balance** muestra el dinero que queda en OpenRouter, DeepSeek o Moonshot (Kimi) y avisa cuando el proveedor rechazará solicitudes hasta que recargues saldo. No se consulta nada hasta que pulsas el botón. OpenRouter solo muestra los créditos de la cuenta a una clave de gestión (management key); con una clave normal ves lo que la clave aún puede gastar dentro de su límite, o lo que ya ha gastado. |
 | Aviso de actualización | Comprueba en GitHub si hay una versión más reciente al abrir la app y una vez al día, y lo indica en **Settings** con un enlace a la página de la versión. Nunca descarga ni instala nada, y la comprobación se puede desactivar. |
 | Exportar e importar la lista de proveedores | **Export list** guarda tus proveedores y modelos en un archivo sin ninguna clave de API. **Import list** añade lo que falta desde ese archivo, en este u otro equipo, después de mostrarte las direcciones que añadiría. No cambia nada de lo que ya tienes. |
 | Proveedores preconfigurados | 36 opciones locales y alojadas. Admite Anthropic Messages, OpenAI Chat Completions, OpenAI Responses y Gemini `generateContent`. |
@@ -111,6 +112,7 @@ npm run dev
 
 - El gateway solo escucha en `127.0.0.1`, en el puerto 4317 salvo que lo cambies en **Settings**, y exige el token local.
 - Las claves de proveedores y del gateway se cifran con el almacén seguro del sistema mediante Electron `safeStorage`. En Linux se necesita GNOME Keyring, KWallet o un Secret Service compatible; el almacenamiento de respaldo no seguro se rechaza.
+- La clave de un proveedor solo se envía a ese proveedor: cuando se usan sus modelos y cuando pulsas **Check balance**.
 - Los proveedores remotos deben usar HTTPS; HTTP solo se acepta para servicios locales como Ollama.
 - El archivo exportado incluye el token del gateway. No lo compartas públicamente.
 

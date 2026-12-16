@@ -17,6 +17,7 @@ contextBridge.exposeInMainWorld("modelBridge", {
   getPresets: () => call("app:presets"),
   discoverModels: (options) => call("provider:discover", options),
   testRoute: (profileId, alias) => call("route:test", profileId, alias),
+  checkBalance: (profileId) => call("provider:balance", profileId),
   saveProfile: (profile) => call("profile:save", profile),
   toggleProfile: (id, enabled) => call("profile:toggle", id, enabled),
   deleteProfile: (id) => call("profile:delete", id),

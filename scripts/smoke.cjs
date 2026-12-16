@@ -1,6 +1,7 @@
 // Smoke check: runs the built gateway against fake providers on loopback, with the request inspector off and on,
 // the Claude Code settings writer and the usage history against a temporary folder,
-// the setup check, the provider list file, and the update check against a fake release server.
+// the setup check, the provider list file, the update check against a fake release server,
+// and the provider balance check against fake providers.
 // Usage: npm run smoke
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -1826,6 +1827,153 @@ const lastSeen = () => seen[seen.length - 1];
     answer("v0.3.0");
     assert.equal((await updates.check()).error, undefined);
   });
+
+  // ---------- provider balance ----------
+  const balance = () => require(path.join(__dirname, "..", "dist", "balance.js"));
+  const BALANCE_KEY = "sk-balance-secret";
+  const bank = { routes: {}, requests: [], delayMs: 0 };
+  const bankServer = http.createServer((req, res) => {
+    bank.requests.push({ method: req.method, url: req.url, headers: req.headers });
+    const route = bank.routes[req.url] ?? { status: 404, body: { error: "not found" } };
+    setTimeout(() => {
+      if (res.socket.destroyed) return;
+      res.writeHead(route.status ?? 200, { "content-type": "application/json", ...(route.headers ?? {}) });
+      res.end(typeof route.body === "string" ? route.body : JSON.stringify(route.body));
+    }, bank.delayMs);
+  });
+  await new Promise((resolve) => bankServer.listen(0, "127.0.0.1", resolve));
+  const bankOrigin = `http://127.0.0.1:${bankServer.address().port}`;
+  const ask = (source, routes, options = {}) => {
+    bank.routes = routes; bank.requests.length = 0;
+    return balance().checkBalance({ source, upstreamBaseUrl: `${bankOrigin}/v1/chat/completions`, secret: BALANCE_KEY, ...options });
+  };
+  const refusal = async (promise) => { try { await promise; } catch (error) { return error.message; } throw new Error("the check should have failed"); };
+  const paths = () => bank.requests.map((request) => request.url);
+  const deepseekBody = (infos, available = true) => ({ is_available: available, balance_infos: infos });
+  const kimiBody = (available) => ({ code: 0, data: { available_balance: available, voucher_balance: 0, cash_balance: available }, scode: "0x0", status: true });
+
+  await check("balance: OpenRouter, DeepSeek and Moonshot are recognised by preset, or by their address when added as a custom endpoint", () => {
+    const { balanceSource } = balance();
+    const cases = [
+      ["openrouter", "https://openrouter.ai/api/v1/chat/completions", "openrouter"],
+      ["deepseek", "https://api.deepseek.com/v1/chat/completions", "deepseek"],
+      ["kimi", "https://api.moonshot.cn/v1/chat/completions", "kimi"],
+      ["deepseek", "http://127.0.0.1:8080/v1/chat/completions", "deepseek"],
+      ["custom", "https://api.deepseek.com/anthropic", "deepseek"],
+      ["custom", "https://openrouter.ai/api/v1/chat/completions", "openrouter"],
+      ["custom", "https://API.Moonshot.ai/v1/chat/completions", "kimi"],
+      ["siliconflow", "https://api.siliconflow.com/v1/chat/completions", undefined],
+      ["openai", "https://api.openai.com/v1/chat/completions", undefined],
+      ["custom", "http://127.0.0.1:8080/v1/chat/completions", undefined],
+      ["custom", "https://evil-openrouter.ai/api/v1/chat/completions", undefined],
+      ["custom", "https://openrouter.ai.example.com/api/v1/chat/completions", undefined],
+      ["custom", "not a url", undefined]
+    ];
+    for (const [providerId, url, expected] of cases) assert.equal(balanceSource(providerId, url), expected, `${providerId} ${url}`);
+  });
+  await check("balance: a provider's public profile says whether its balance can be checked", () => {
+    const userData = fs.mkdtempSync(path.join(os.tmpdir(), "model-bridge-smoke-balance-"));
+    try {
+      const { publicProfile } = settingsStore(userData);
+      const profile = (providerId, upstreamBaseUrl) => publicProfile({ id: "p", providerId, label: "P", apiFormat: "openai", models: [], upstreamBaseUrl, auth: "bearer", enabled: true, secretCiphertext: "c2VjcmV0" });
+      assert.deepEqual([profile("deepseek", "https://api.deepseek.com/v1/chat/completions").checksBalance, profile("openai", "https://api.openai.com/v1/chat/completions").checksBalance], [true, false]);
+      assert.equal("secretCiphertext" in profile("deepseek", "https://api.deepseek.com/v1/chat/completions"), false);
+    } finally { fs.rmSync(userData, { recursive: true, force: true }); }
+  });
+  await check("balance: DeepSeek's balance is read in each currency it has, and the key goes to the provider's own address only", async () => {
+    const result = await ask("deepseek", { "/user/balance": { body: deepseekBody([{ currency: "CNY", total_balance: "110.00", granted_balance: "10.00", topped_up_balance: "100.00" }, { currency: "USD", total_balance: 2.5, granted_balance: 0, topped_up_balance: 2.5 }]) } });
+    assert.deepEqual([result.kind, result.amounts, result.empty], ["account", [{ amount: 110, currency: "CNY" }, { amount: 2.5, currency: "USD" }], false]);
+    assert.ok(Math.abs(Date.now() - Date.parse(result.checkedAt)) < 5000);
+    assert.equal(bank.requests.length, 1);
+    const [{ method, url, headers }] = bank.requests;
+    assert.deepEqual([method, url, headers.authorization, headers["x-api-key"], headers["x-goog-api-key"]], ["GET", "/user/balance", `Bearer ${BALANCE_KEY}`, undefined, undefined]);
+  });
+  await check("balance: DeepSeek says when the balance is not enough for requests", async () => {
+    const result = await ask("deepseek", { "/user/balance": { body: deepseekBody([{ currency: "USD", total_balance: "0.00" }], false) } });
+    assert.deepEqual([result.amounts, result.empty], [[{ amount: 0, currency: "USD" }], true]);
+    assert.equal((await ask("deepseek", { "/user/balance": { body: deepseekBody([{ currency: "CNY", total_balance: "0.01" }], false) } })).empty, true, "DeepSeek's own word counts, even with a little money left");
+    assert.equal((await ask("deepseek", { "/user/balance": { body: { balance_infos: [{ currency: "CNY", total_balance: "0.00" }] } } })).empty, true, "without its word, an amount of zero is not enough");
+    assert.equal((await ask("deepseek", { "/user/balance": { body: { balance_infos: [{ currency: "CNY", total_balance: "3.00" }] } } })).empty, false);
+  });
+  await check("balance: Moonshot's balance is in US dollars on api.moonshot.ai and in yuan on api.moonshot.cn, and requests stop at zero", async () => {
+    const routes = { "/v1/users/me/balance": { body: kimiBody(49.58894) } };
+    const international = await ask("kimi", routes, { upstreamBaseUrl: "https://api.moonshot.ai/v1/chat/completions", origin: bankOrigin });
+    assert.deepEqual([international.kind, international.amounts, international.empty, paths()], ["account", [{ amount: 49.58894, currency: "USD" }], false, ["/v1/users/me/balance"]]);
+    const china = await ask("kimi", routes, { upstreamBaseUrl: "https://api.moonshot.cn/anthropic", origin: bankOrigin });
+    assert.deepEqual(china.amounts, [{ amount: 49.58894, currency: "CNY" }]);
+    assert.deepEqual((await ask("kimi", { "/v1/users/me/balance": { body: kimiBody(0) } })).empty, true);
+    assert.deepEqual((await ask("kimi", { "/v1/users/me/balance": { body: kimiBody(-1.2) } })).empty, true);
+    assert.deepEqual((await ask("kimi", { "/v1/users/me/balance": { body: kimiBody("12.50") } })).amounts, [{ amount: 12.5, currency: "USD" }], "an amount written as text is read too");
+  });
+  await check("balance: OpenRouter shows the credits left on the account when the key may read them", async () => {
+    const result = await ask("openrouter", { "/api/v1/credits": { body: { data: { total_credits: 100.5, total_usage: 25.75 } } } });
+    assert.deepEqual([result.kind, result.amounts, result.empty, paths()], ["account", [{ amount: 74.75, currency: "USD" }], false, ["/api/v1/credits"]]);
+    assert.equal(bank.requests[0].headers.authorization, `Bearer ${BALANCE_KEY}`);
+    assert.equal((await ask("openrouter", { "/api/v1/credits": { body: { data: { total_credits: 10, total_usage: 10 } } } })).empty, true);
+    assert.deepEqual((await ask("openrouter", { "/api/v1/credits": { body: { data: { total_credits: 0.3, total_usage: 0.1 } } } })).amounts, [{ amount: 0.2, currency: "USD" }], "without the rounding error of subtracting decimals");
+  });
+  await check("balance: when OpenRouter keeps the account's credits to a management key, the key's own limit, or what it spent, is shown instead", async () => {
+    const credits = (status) => ({ status, body: { error: { code: status, message: "Management key required" } } });
+    const limited = await ask("openrouter", { "/api/v1/credits": credits(403), "/api/v1/key": { body: { data: { label: "sk-or-v1-abc", limit: 100, limit_remaining: 74.5, usage: 25.5 } } } });
+    assert.deepEqual([limited.kind, limited.amounts, limited.empty, paths()], ["key-limit", [{ amount: 74.5, currency: "USD" }], false, ["/api/v1/credits", "/api/v1/key"]]);
+    assert.ok(bank.requests.every((request) => request.headers.authorization === `Bearer ${BALANCE_KEY}`));
+    const unlimited = await ask("openrouter", { "/api/v1/credits": credits(401), "/api/v1/key": { body: { data: { limit: null, limit_remaining: null, usage: 25.5 } } } });
+    assert.deepEqual([unlimited.kind, unlimited.amounts, unlimited.empty], ["key-spent", [{ amount: 25.5, currency: "USD" }], false]);
+    const spent = await ask("openrouter", { "/api/v1/credits": credits(403), "/api/v1/key": { body: { data: { limit: 5, limit_remaining: 0, usage: 5 } } } });
+    assert.deepEqual([spent.kind, spent.empty], ["key-limit", true]);
+  });
+  await check("balance: a failed check says why, and never shows the key or what the provider said", async () => {
+    const messages = [];
+    const fails = async (source, routes, pattern) => { const message = await refusal(ask(source, routes)); messages.push(message); assert.match(message, pattern, `${source} ${JSON.stringify(routes)}`); };
+    await fails("deepseek", { "/user/balance": { status: 401, body: { error: { message: `Authentication Fails, your api key: ${BALANCE_KEY} is invalid` } } } }, /refused the API key \(HTTP 401\)/);
+    await fails("deepseek", { "/user/balance": { status: 500, body: { error: "internal" } } }, /HTTP 500/);
+    await fails("deepseek", { "/user/balance": { status: 403, body: { error: "forbidden" } } }, /refused the API key \(HTTP 403\)/);
+    await fails("deepseek", { "/user/balance": { body: deepseekBody([{ currency: "USD", total_balance: "" }]) } }, /did not include a balance/);
+    await fails("deepseek", { "/user/balance": { body: deepseekBody([{ currency: "USD", total_balance: "1e3" }]) } }, /did not include a balance/);
+    await fails("deepseek", { "/user/balance": { body: "<html>maintenance</html>" } }, /did not include a balance/);
+    await fails("deepseek", { "/user/balance": { body: { is_available: true } } }, /did not include a balance/);
+    await fails("deepseek", { "/user/balance": { body: deepseekBody([{ currency: "dollars", total_balance: "5" }]) } }, /did not include a balance/);
+    await fails("deepseek", { "/user/balance": { body: deepseekBody([{ currency: "USD", total_balance: "lots" }]) } }, /did not include a balance/);
+    await fails("kimi", { "/v1/users/me/balance": { body: { code: 1, data: { available_balance: 5 }, scode: "0x1", status: false } } }, /did not include a balance/);
+    await fails("kimi", { "/v1/users/me/balance": { body: { code: 0, data: { available_balance: "lots" } } } }, /did not include a balance/);
+    await fails("openrouter", { "/api/v1/credits": { status: 500, body: {} } }, /HTTP 500/);
+    assert.deepEqual(paths(), ["/api/v1/credits"], "a provider error is not a reason to ask about the key instead");
+    await fails("openrouter", { "/api/v1/credits": { status: 403, body: {} }, "/api/v1/key": { status: 401, body: { error: BALANCE_KEY } } }, /refused the API key \(HTTP 401\)/);
+    await fails("openrouter", { "/api/v1/credits": { status: 403, body: {} }, "/api/v1/key": { body: { data: { limit: null, limit_remaining: null } } } }, /did not include a balance/);
+    const gone = http.createServer();
+    await new Promise((resolve) => gone.listen(0, "127.0.0.1", resolve));
+    const closedPort = gone.address().port;
+    await new Promise((resolve) => gone.close(resolve));
+    const unreachable = await refusal(balance().checkBalance({ source: "deepseek", upstreamBaseUrl: `http://127.0.0.1:${closedPort}/v1/chat/completions`, secret: BALANCE_KEY }));
+    messages.push(unreachable);
+    assert.equal(unreachable, "The provider could not be reached.");
+    for (const message of messages) assert.equal(message.includes(BALANCE_KEY) || /Authentication Fails|internal|maintenance/.test(message), false, message);
+  });
+  await check("balance: a provider that does not answer is given up on", async () => {
+    bank.delayMs = 1200;
+    const started = Date.now();
+    const message = await refusal(ask("deepseek", { "/user/balance": { body: deepseekBody([{ currency: "USD", total_balance: "1" }]) } }, { timeoutMs: 150 }));
+    bank.delayMs = 0;
+    assert.equal(message, "The provider did not answer in time.");
+    assert.ok(Date.now() - started < 1000, "the check should stop at its time limit");
+  });
+  await check("balance: a redirect is not followed, so the key goes nowhere else", async () => {
+    const message = await refusal(ask("deepseek", { "/user/balance": { status: 302, headers: { location: `${bankOrigin}/elsewhere` }, body: {} }, "/elsewhere": { body: deepseekBody([{ currency: "USD", total_balance: "1" }]) } }));
+    assert.equal(message, "The provider could not be reached.");
+    assert.deepEqual(paths(), ["/user/balance"]);
+  });
+  await check("balance: nothing is sent without a key, to a remote address over plain HTTP, or for a provider whose balance cannot be read", async () => {
+    bank.requests.length = 0;
+    assert.match(await refusal(ask("deepseek", {}, { secret: "" })), /API key/);
+    assert.match(await refusal(ask("deepseek", {}, { secret: "   " })), /API key/);
+    // .invalid never resolves, so even a broken check sends the key nowhere.
+    assert.match(await refusal(balance().checkBalance({ source: "deepseek", upstreamBaseUrl: "http://balance.invalid/v1/chat/completions", secret: BALANCE_KEY })), /HTTPS/);
+    assert.match(await refusal(balance().checkBalance({ source: "kimi", upstreamBaseUrl: "https://balance.invalid/v1/chat/completions", origin: "http://balance.invalid", secret: BALANCE_KEY })), /HTTPS/);
+    assert.match(await refusal(balance().checkBalance({ source: "siliconflow", upstreamBaseUrl: `${bankOrigin}/v1/chat/completions`, secret: BALANCE_KEY })), /cannot check this provider's balance/);
+    assert.equal(bank.requests.length, 0);
+  });
+  bankServer.closeAllConnections();
+  bankServer.close();
 
   releases.closeAllConnections();
   releases.close();

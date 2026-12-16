@@ -7,12 +7,13 @@ import { DEFAULT_SETTINGS, type AppSettings, type ClaudeCodeModels, type ModelRo
 import { isRecord, parseAuth, parseFormat, parseHeaders, parseInteger, parseModels, planImport, textField, validateUpstreamUrl, type ImportPlan } from "../provider-list";
 import { secureStorageAvailable, secureStorageUnavailableMessage } from "./secure-storage";
 import { searchKind } from "../web-search";
+import { balanceSource } from "../balance";
 import { parseGatewayPort } from "../port";
 
 interface StoredProfile extends ProviderProfile { secretCiphertext?: string; }
 interface StoreData { version: 3; profiles: StoredProfile[]; }
-/** canSearch: Model Bridge can have this provider search the web. */
-export type PublicProfile = ProviderProfile & { hasKey: boolean; canSearch: boolean };
+/** canSearch: Model Bridge can have this provider search the web. checksBalance: Model Bridge can read the money left with this provider. */
+export type PublicProfile = ProviderProfile & { hasKey: boolean; canSearch: boolean; checksBalance: boolean };
 
 const storePath = () => join(app.getPath("userData"), "profiles.json");
 const settingsPath = () => join(app.getPath("userData"), "settings.json");
@@ -31,7 +32,7 @@ export async function readStore(): Promise<StoreData> {
 
 export function publicProfile(profile: StoredProfile): PublicProfile {
   const { secretCiphertext, ...safe } = profile;
-  return { ...safe, hasKey: Boolean(secretCiphertext), canSearch: searchKind(profile) !== undefined };
+  return { ...safe, hasKey: Boolean(secretCiphertext), canSearch: searchKind(profile) !== undefined, checksBalance: balanceSource(profile.providerId, profile.upstreamBaseUrl) !== undefined };
 }
 
 export async function saveProfile(input: unknown): Promise<PublicProfile> {

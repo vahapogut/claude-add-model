@@ -45,6 +45,7 @@ Model Bridge आपके कंप्यूटर पर गेटवे चल
 | अनुरोध inspector | **Requests** पेज पर **Keep contents** चालू करके देखें कि किसी अनुरोध में क्या था: client का अनुरोध, अनुवाद के बाद हर आज़माए गए मॉडल को भेजा गया अनुरोध, provider का उत्तर और client को मिला उत्तर (stream एक संदेश के रूप में)। यह default रूप से बंद है और केवल memory में रहता है। keys छिपाई जाती हैं और base64 data हटा दिया जाता है। |
 | सेटअप जाँच | एक पेज बताता है कि Model Bridge **Ready**, **Partly ready** या **Not ready** है। यह gateway, key storage, हर provider की key, fallback मॉडल, Claude Code की settings file और हाल के अनुरोध जाँचता है। हर समस्या के साथ एक बटन है जो उसे ठीक करने वाला पेज खोलता है। **Copy report** बिना किसी key के परिणाम कॉपी करता है, और **Test every model** हर मॉडल को एक छोटा अनुरोध भेजता है। |
 | उपयोग और अनुमानित लागत | हर दिन और मॉडल के अनुरोध, त्रुटियाँ और token आपके कंप्यूटर पर 365 दिन तक सहेजे जाते हैं। मॉडल की कीमतें भरने पर अनुमानित लागत दिखती है। Prompts और उत्तर कभी सहेजे नहीं जाते। |
+| प्रदाता बैलेंस | **Providers** पेज पर **Check balance** दिखाता है कि OpenRouter, DeepSeek या Moonshot (Kimi) में कितना पैसा बचा है, और बताता है जब प्रदाता पैसे जोड़े जाने तक अनुरोध अस्वीकार करेगा। बटन दबाने तक कुछ नहीं पूछा जाता। OpenRouter खाते का क्रेडिट केवल management key को दिखाता है, इसलिए सामान्य key से आप देखते हैं कि key अपनी सीमा में और कितना खर्च कर सकती है, या कितना खर्च कर चुकी है। |
 | अपडेट सूचना | ऐप खुलने पर और दिन में एक बार GitHub पर नया संस्करण जाँचता है और **Settings** में release page का लिंक दिखाता है। कुछ भी अपने-आप डाउनलोड या इंस्टॉल नहीं करता; यह जाँच बंद की जा सकती है। |
 | प्रदाता सूची का export और import | **Export list** आपके प्रदाता और मॉडल बिना किसी API key के एक फ़ाइल में सहेजता है। **Import list** पहले जोड़े जाने वाले पते दिखाता है, फिर इस या किसी दूसरे कंप्यूटर पर उस फ़ाइल से वही जोड़ता है जो आपकी सूची में नहीं है। जो पहले से मौजूद है, वह नहीं बदलता। |
 | प्रदाता presets | 36 cloud और local विकल्प। Anthropic Messages, OpenAI Chat Completions, OpenAI Responses और Gemini `generateContent` समर्थित हैं। |
@@ -111,6 +112,7 @@ npm run dev
 
 - गेटवे केवल `127.0.0.1` पर सुनता है, पोर्ट 4317 पर जब तक आप इसे **Settings** में न बदलें, और local token माँगता है।
 - प्रदाता और गेटवे keys Electron `safeStorage` से operating system के सुरक्षित keychain में encrypt होती हैं। Linux में GNOME Keyring, KWallet या compatible Secret Service ज़रूरी है; असुरक्षित fallback स्वीकार नहीं होता।
+- प्रदाता की key केवल उसी प्रदाता को भेजी जाती है: जब उसके मॉडल उपयोग होते हैं और जब आप **Check balance** दबाते हैं।
 - Remote providers को HTTPS चाहिए; HTTP केवल Ollama जैसी local सेवाओं के लिए है।
 - Export की गई फ़ाइल में gateway token होता है। इसे सार्वजनिक न करें।
 

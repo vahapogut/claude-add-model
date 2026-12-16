@@ -17,6 +17,7 @@ import { chooseImageModel } from "../images";
 import { chooseSearchModel, searchKind } from "../web-search";
 import { Cooldowns } from "../cooldown";
 import { findFreePort, parseGatewayPort, portIsFree } from "../port";
+import { balanceSource, checkBalance } from "../balance";
 
 const MAX_LOG_ENTRIES = 300;
 const MAX_PROVIDER_LIST_BYTES = 2 * 1024 * 1024;
@@ -335,6 +336,15 @@ function registerIpc(): void {
     if (!secret && data.auth !== "none" && typeof data.profileId === "string") secret = (await getProfileWithSecret(data.profileId)).secret ?? "";
     if (data.auth !== "none" && !secret) throw new Error("Enter or save the provider API key before discovering models.");
     return discoverProviderModels({ apiFormat: data.apiFormat, auth: data.auth, upstreamBaseUrl: data.upstreamBaseUrl, ...(secret ? { secret } : {}) });
+  });
+
+  ipcMain.handle("provider:balance", async (event, profileId: unknown) => {
+    assertTrusted(event);
+    if (typeof profileId !== "string") throw new Error("Choose a provider first.");
+    const { profile, secret } = await getProfileWithSecret(profileId);
+    const source = balanceSource(profile.providerId, profile.upstreamBaseUrl);
+    if (!source) throw new Error("Model Bridge cannot check this provider's balance.");
+    return checkBalance({ source, upstreamBaseUrl: profile.upstreamBaseUrl, secret: secret ?? "" });
   });
 
   ipcMain.handle("route:test", async (event, profileId: string, alias: string) => {

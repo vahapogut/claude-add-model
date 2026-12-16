@@ -45,6 +45,7 @@ Model Bridge 在本机运行网关，将 Claude 请求转换为服务商使用�
 | 请求查看器 | 在 **Requests** 页面打开 **Keep contents**，即可查看请求的内容：客户端发出的请求、翻译后发给每个尝试过的模型的请求、提供商的回答，以及客户端收到的回答（流式回答合并为一条消息）。默认关闭，仅保存在内存中。密钥会被隐藏，base64 数据会被省略。 |
 | 设置检查 | 一个页面显示 Model Bridge 是 **Ready**、**Partly ready** 还是 **Not ready**，检查网关、密钥存储、每个提供商的密钥、备用模型、Claude Code 设置文件和最近的请求。每个问题旁都有按钮，可打开修复它的页面。**Copy report** 复制不含任何密钥的结果，**Test every model** 向每个模型发送一条简短请求。 |
 | 用量与预估费用 | 按天和模型统计请求、错误和 token，在本机保存 365 天。为模型填写价格后会显示预估费用。不会保存提示词或回复内容。 |
+| 服务商余额 | 在 **Providers** 页面点击 **Check balance**，可查看 OpenRouter、DeepSeek 或 Moonshot（Kimi）账户的剩余金额；如果余额不足、服务商在充值前会拒绝请求，也会提示。只有点击按钮时才会查询。OpenRouter 只向管理密钥（management key）显示账户额度，因此使用普通密钥时，显示的是该密钥在限额内还能花费的金额，或已花费的金额。 |
 | 更新提醒 | 应用启动时以及此后每天一次向 GitHub 查询是否有新版本，并在 **Settings** 中显示指向发布页面的链接。不会自动下载或安装任何内容，可以关闭此检查。 |
 | 导出和导入服务商列表 | **Export list** 将服务商和模型保存到文件中，不包含任何 API 密钥。**Import list** 会先显示将要添加的地址，然后在本机或另一台电脑上添加该文件中你还没有的内容。已有的内容不会被更改。 |
 | 提供商预设 | 36 个云端和本地预设，支持 Anthropic Messages、OpenAI Chat Completions、OpenAI Responses 和 Gemini `generateContent`。 |
@@ -111,6 +112,7 @@ npm run dev
 
 - 网关只监听 `127.0.0.1`（默认端口 4317，可在 **Settings** 中更改），并要求本机生成的访问令牌。
 - 服务商密钥和网关密钥通过 Electron `safeStorage` 使用操作系统的安全密钥库加密。Linux 需要 GNOME Keyring、KWallet 或兼容的 Secret Service；不安全的后备存储会被拒绝。
+- 服务商密钥只会发送给对应的服务商：在使用其模型时，以及点击 **Check balance** 时。
 - 远程服务商必须使用 HTTPS；本机 Ollama 等服务可使用 HTTP。
 - 导出的配置包含网关密钥。不要公开分享。
 

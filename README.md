@@ -64,6 +64,7 @@ It is the sister project of [antigravity-add-model](https://github.com/vahapogut
 | **Request inspector** | Switch on **Keep contents** on the **Requests** page to read what a request contained: the client's request, the request sent to each model tried after translation, the provider's answer, and the answer the client got, with a stream put together into one message. Off by default and kept in memory only. Keys are hidden and base64 data is left out. |
 | **Setup check** | One page says whether Model Bridge is **Ready**, **Partly ready**, or **Not ready**, from the gateway, key storage, each provider's key, fallback models, Claude Code's settings file, and the latest requests. Each problem has a button that opens the page where it is fixed. **Copy report** copies the result without any key, and **Test every model** sends one short request to each model. |
 | **Usage and estimated cost** | Requests, errors, and input, cached, and output tokens for each day and model, kept on your computer for 365 days. Set a model's prices to see an estimated cost. Prompts and answers are never stored. |
+| **Provider balance** | On the **Providers** page, **Check balance** shows the money left with OpenRouter, DeepSeek, or Moonshot (Kimi), and says when the provider will refuse requests until money is added. Nothing is asked until you press it. OpenRouter shows the account's credits only to a management key, so with an ordinary key you see what the key may still spend under its limit, or what it has spent. |
 | **Runs in the background** | The gateway can start with the app, keep running in the tray, and open when you sign in. |
 | **Update notice** | Checks GitHub for a newer release when the app opens and once a day, and shows a notice in **Settings** with a link to the release page. It never downloads or installs anything, and the check can be turned off. |
 | **36 presets** | Hosted and local providers with the URL, format, and authentication filled in. All three stay editable. |
@@ -75,7 +76,7 @@ The app screenshots show demo data and are produced by `npm run e2e`, which driv
 
 | Dashboard | Provider connections |
 |---|---|
-| ![Request and token totals, gateway state, and the models listed in Claude Desktop](assets/dashboard.png) | ![Provider cards with API key state and base URL](assets/providers.png) |
+| ![Request and token totals, gateway state, and the models listed in Claude Desktop](assets/dashboard.png) | ![Provider cards with API key state, base URL, and the balance checked for DeepSeek](assets/providers.png) |
 
 | Add models from a provider | Edit a model |
 |---|---|
@@ -327,6 +328,7 @@ A problem has a button that opens the page where it is fixed, or starts the gate
 - **Claude Code CLI was verified on Windows with v2.1.216.** The gateway model appeared in `/model` and successfully answered a terminal prompt. The IDE extension setup has not been tested separately.
 - **The model choices for each Claude Code job were checked with v2.1.345 on Windows**, in `claude -p` runs through the gateway against a simulated provider: new sessions, subagents, the every-subagent box, and the `haiku`, `sonnet`, `opus`, and `fable` names each reached the chosen model. No background task ran in those runs, so that use of the background model was not seen. They were not tried with real providers.
 - **macOS and Linux packages build in CI, but their Claude Desktop and Claude Code sessions have not yet been manually verified on those operating systems.**
+- **The balance check follows each provider's documentation and was tested against simulated providers only.** SiliconFlow is not offered, because it retired the endpoint that reported its balance on 2026-08-14.
 - **The gateway must be running** for Claude Desktop to answer. Turn on **Start the gateway when Model Bridge opens** and **Keep running in the tray** if you use it daily.
 - **A model is only as capable as its provider.** Listing a model does not give it tool use, image input, reasoning, or a long context window. If it accepts fewer output tokens or a shorter prompt than the Claude model it behaves like, set its output token limit and context window. For a model that cannot read images, see [Images for models that cannot read them](#images-for-models-that-cannot-read-them).
 
@@ -349,7 +351,7 @@ A preset is a starting point, not an allowlist. Any server that speaks one of th
 ## Security
 
 - The gateway listens on `127.0.0.1` only, on port 4317 unless you change it in **Settings**, and rejects requests without the key generated on your computer.
-- Provider API keys and the gateway key are encrypted at rest with the operating system's secure keychain through Electron `safeStorage`. On Linux, a GNOME Keyring, KWallet, or compatible Secret Service must be available; insecure fallback storage is rejected. Provider keys are sent to their configured endpoint only when its models are used, and the window never receives saved keys.
+- Provider API keys and the gateway key are encrypted at rest with the operating system's secure keychain through Electron `safeStorage`. On Linux, a GNOME Keyring, KWallet, or compatible Secret Service must be available; insecure fallback storage is rejected. Provider keys are sent only to their configured provider: when its models are used, and when you press **Check balance**. The window never receives saved keys.
 - Remote providers must use HTTPS. Plain HTTP is accepted only for servers on your computer, such as Ollama.
 - Extra request headers are saved unencrypted, so keep keys in the API key field.
 - The exported Claude Desktop configuration file contains the gateway key. Keep it private.

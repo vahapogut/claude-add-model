@@ -10,6 +10,8 @@ const path = require("node:path");
 
 // Number fields follow the system language; the README pictures use English.
 app.commandLine.appendSwitch("lang", "en-US");
+// Windows stops drawing a window it thinks is hidden, as when the screen sleeps or another window covers it, and a page loaded then cannot be captured.
+app.commandLine.appendSwitch("disable-features", "CalculateNativeWinOcclusion");
 const root = path.join(__dirname, "..");
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "model-bridge-e2e-"));
 process.env.MODEL_BRIDGE_USER_DATA = dataDir;
@@ -34,6 +36,9 @@ const UP = 43995, GATEWAY = 4317;
 // The app asks the fake server below for the latest release, and no link opens in a real browser.
 const appVersion = require(path.join(root, "package.json")).version;
 const release = { status: 200, tag: `v${appVersion}`, hits: 0 };
+// The fake server answers like DeepSeek's balance API for the DeepSeek provider added in the balance checks.
+const bankAnswer = { status: 200, body: {} };
+const balanceRequests = [];
 process.env.MODEL_BRIDGE_UPDATE_URL = `http://127.0.0.1:${UP}/releases/latest`;
 const opened = [];
 const openLink = async (url) => { opened.push(url); };
@@ -51,6 +56,10 @@ const fake = http.createServer((req, res) => {
     const body = raw ? JSON.parse(raw) : {};
     const json = (status, value) => { res.writeHead(status, { "content-type": "application/json" }); res.end(JSON.stringify(value)); };
     if (req.url === "/releases/latest") { release.hits++; return release.status === 200 ? json(200, { tag_name: release.tag, html_url: `https://github.com/vahapogut/claude-add-model/releases/tag/${release.tag}` }) : json(release.status, { message: "Server Error" }); }
+    if (req.url === "/user/balance") { balanceRequests.push({ method: req.method, url: req.url, authorization: req.headers.authorization }); return json(bankAnswer.status, bankAnswer.body); }
+    // Like OpenRouter for an ordinary key: the account's credits are refused, the key's own spending is not.
+    if (req.url === "/api/v1/credits") { balanceRequests.push({ method: req.method, url: req.url, authorization: req.headers.authorization }); return json(403, { error: { code: 403, message: "Management key required" } }); }
+    if (req.url === "/api/v1/key") { balanceRequests.push({ method: req.method, url: req.url, authorization: req.headers.authorization }); return json(200, { data: { label: "sk-or-v1-dem...key", limit: null, limit_remaining: null, usage: 25.5 } }); }
     if (req.method === "POST") received.push(body);
     if (req.method === "GET") return json(200, { data: ["qwen3-coder:30b", "deepseek-r1:32b", "llava:13b", "gemma3:27b", "codestral:22b", "llama3.3:70b", "mistral-small3.2:24b", "phi4:14b"].map((id) => ({ id })) });
     await wait(180 + Math.floor(Math.random() * 520));
@@ -231,13 +240,100 @@ async function run() {
     assert.equal(await count(".mm-row"), 11);
   });
   await tab("providers");
-  await shot("providers");
   await check("a provider card saves a new base URL and keeps the stored key", async () => {
     const card = "[...document.querySelectorAll('.provider-config-card')].find((item) => item.querySelector('.pc-name').textContent === 'OpenRouter')";
     await page(`const card = ${card}; card.querySelector('input[type=url]').value = 'https://openrouter.ai/api/v1/chat/completions'; card.querySelector('[data-action=save]').click();`);
     await until("document.getElementById('toast').textContent === 'Saved OpenRouter.'", "the provider to be saved");
     const saved = (await page("return window.modelBridge.getState();")).profiles.find((profile) => profile.label === "OpenRouter");
     assert.deepEqual([saved.upstreamBaseUrl, saved.hasKey, saved.models.length], ["https://openrouter.ai/api/v1/chat/completions", true, 2]);
+  });
+  // DeepSeek reports its balance. This DeepSeek's address is the fake server, which answers like DeepSeek's balance API.
+  // OpenRouter's card has the button too, but its address is the real OpenRouter, so it is never pressed.
+  const deepseekCard = "[...document.querySelectorAll('.provider-config-card')].find((item) => item.querySelector('.pc-name').textContent === 'DeepSeek')";
+  const balanceText = () => page(`return ${deepseekCard}.querySelector('.pc-balance-value').textContent;`);
+  const checkDeepSeek = async (what) => {
+    const before = balanceRequests.length;
+    await page(`${deepseekCard}.querySelector('[data-action=balance]').click();`);
+    await until(`!${deepseekCard}.querySelector('[data-action=balance]').disabled`, what);
+    return balanceRequests.length - before;
+  };
+  await check("a provider whose API reports its balance gets a balance row, and nothing is asked until its button is pressed", async () => {
+    await page(`await window.modelBridge.saveProfile(${JSON.stringify({ label: "DeepSeek", providerPreset: "deepseek", apiFormat: "openai", auth: "bearer", secret: "demo-deepseek-key", upstreamBaseUrl: `http://127.0.0.1:${UP}/v1/chat/completions`, models: [model("deepseek-v4", "deepseek-chat", { displayName: "DeepSeek V4" })] })});`);
+    await page("location.reload();"); await wait(900); await tab("providers");
+    const rows = await page("return [...document.querySelectorAll('.provider-config-card')].map((card) => [card.querySelector('.pc-name').textContent, card.querySelector('.pc-balance')?.textContent ?? null]);");
+    assert.deepEqual(rows, [["Ollama", null], ["LM Studio", null], ["OpenRouter", "BalanceNot checkedCheck balance"], ["Google Gemini", null], ["Anthropic API", null], ["DeepSeek", "BalanceNot checkedCheck balance"]]);
+    assert.equal(balanceRequests.length, 0);
+  });
+  await check("checking a balance shows the money left, and sends the provider's key to the provider only", async () => {
+    Object.assign(bankAnswer, { status: 200, body: { is_available: true, balance_infos: [{ currency: "CNY", total_balance: "110.00", granted_balance: "10.00", topped_up_balance: "100.00" }] } });
+    assert.equal(await checkDeepSeek("the balance"), 1);
+    assert.match(await balanceText(), /^CN¥110\.00 · \d\d:\d\d$/);
+    assert.deepEqual(balanceRequests.at(-1), { method: "GET", url: "/user/balance", authorization: "Bearer demo-deepseek-key" });
+    assert.deepEqual(await page(`const card = ${deepseekCard}; return [card.querySelector('.pc-balance-label').textContent, card.querySelector('[data-action=balance]').textContent, card.querySelector('.pc-balance-value').className];`), ["Balance", "Check again", "pc-balance-value"]);
+    assert.equal(await page(`return ${deepseekCard}.querySelector('.pc-hint');`), null, "an account balance needs no note");
+    await tab("models"); await tab("providers");
+    assert.match(await balanceText(), /^CN¥110\.00/, "the balance is still shown after the page is drawn again");
+  });
+  await shot("providers");
+  await check("a balance too low for requests says so", async () => {
+    Object.assign(bankAnswer, { status: 200, body: { is_available: false, balance_infos: [{ currency: "USD", total_balance: "0.00", granted_balance: "0.00", topped_up_balance: "0.00" }] } });
+    await checkDeepSeek("the empty balance");
+    assert.match(await balanceText(), /^\$0\.00, not enough for requests · \d\d:\d\d$/);
+    assert.equal(await page(`return ${deepseekCard}.querySelector('.pc-balance-value').classList.contains('warn');`), true);
+  });
+  await check("a balance under one keeps four decimals, so a little credit does not read as nothing", async () => {
+    Object.assign(bankAnswer, { status: 200, body: { is_available: true, balance_infos: [{ currency: "USD", total_balance: "0.4567", granted_balance: "0.00", topped_up_balance: "0.4567" }] } });
+    await checkDeepSeek("the small balance");
+    assert.match(await balanceText(), /^\$0\.4567 · \d\d:\d\d$/);
+  });
+  await check("a failed balance check says why, without the provider's own words", async () => {
+    Object.assign(bankAnswer, { status: 401, body: { error: { message: "Authentication Fails, your api key: demo-deepseek-key is invalid" } } });
+    await checkDeepSeek("the failed check");
+    assert.equal(await balanceText(), "The provider refused the API key (HTTP 401).");
+    assert.equal(await page(`return ${deepseekCard}.querySelector('.pc-balance-value').classList.contains('bad');`), true);
+  });
+  await check("a balance stays when the provider is saved unchanged, and is dropped when a new key is saved", async () => {
+    Object.assign(bankAnswer, { status: 200, body: { is_available: true, balance_infos: [{ currency: "USD", total_balance: "5.00", granted_balance: "0.00", topped_up_balance: "5.00" }] } });
+    await checkDeepSeek("the balance");
+    await page(`${deepseekCard}.querySelector('[data-action=save]').click();`);
+    await until("document.getElementById('toast').textContent === 'Saved DeepSeek.'", "the provider to be saved");
+    assert.match(await balanceText(), /^\$5\.00 · /);
+    await page("document.getElementById('toast').textContent = '';");
+    await page(`const card = ${deepseekCard}; card.querySelector('input[type=password]').value = 'demo-deepseek-key-2'; card.querySelector('[data-action=save]').click();`);
+    await until("document.getElementById('toast').textContent === 'Saved DeepSeek.'", "the new key to be saved");
+    assert.equal(await balanceText(), "Not checked");
+    await checkDeepSeek("the balance with the new key");
+    assert.equal(balanceRequests.at(-1).authorization, "Bearer demo-deepseek-key-2");
+  });
+  await check("a balance is dropped when the provider is saved from its window, where its address or key may change", async () => {
+    assert.match(await balanceText(), /^\$5\.00 · /);
+    await page(`${deepseekCard}.querySelector('[data-action=edit]').click();`);
+    await until("!document.getElementById('provider-modal').classList.contains('hidden')", "the provider window to open");
+    await click("#p-save");
+    await until("document.getElementById('provider-modal').classList.contains('hidden')", "the provider window to close");
+    assert.equal(await balanceText(), "Not checked");
+  });
+  await check("an OpenRouter key that may not read the account's credits shows what the key spent, and says why", async () => {
+    const card = "[...document.querySelectorAll('.provider-config-card')].find((item) => item.querySelector('.pc-name').textContent === 'OpenRouter key')";
+    await page(`await window.modelBridge.saveProfile(${JSON.stringify({ label: "OpenRouter key", providerPreset: "openrouter", apiFormat: "openai", auth: "bearer", secret: "demo-openrouter-key", upstreamBaseUrl: `http://127.0.0.1:${UP}/api/v1/chat/completions`, models: [model("or-key-model", "openai/gpt-5", { displayName: "OpenRouter key model" })] })});`);
+    await page("location.reload();"); await wait(900); await tab("providers");
+    try {
+      const before = balanceRequests.length;
+      await page(`${card}.querySelector('[data-action=balance]').click();`);
+      await until(`!${card}.querySelector('[data-action=balance]').disabled`, "the key's spending");
+      assert.deepEqual(balanceRequests.slice(before), ["/api/v1/credits", "/api/v1/key"].map((url) => ({ method: "GET", url, authorization: "Bearer demo-openrouter-key" })));
+      assert.deepEqual(await page(`const item = ${card}; return [item.querySelector('.pc-balance-label').textContent, item.querySelector('.pc-hint')?.textContent ?? null];`), ["Spent by this key", "OpenRouter shows the account's credits only to a management key, so this is what the key itself may still spend or has spent."]);
+      assert.match(await page(`return ${card}.querySelector('.pc-balance-value').textContent;`), /^\$25\.50 · \d\d:\d\d$/);
+    } finally {
+      // Deleted even when a check above failed, so the later steps see the providers they expect.
+      await page(`window.confirm = () => true; ${card}?.querySelector('[data-action=delete]').click();`);
+      await until(`!${card}`, "the OpenRouter key provider to be deleted");
+    }
+  });
+  await check("the provider added for the balance checks is deleted again", async () => {
+    await page(`window.confirm = () => true; ${deepseekCard}.querySelector('[data-action=delete]').click();`);
+    await until(`!${deepseekCard}`, "DeepSeek to be deleted");
+    assert.equal((await page("return window.modelBridge.getState();")).profiles.some((profile) => profile.label === "DeepSeek"), false);
   });
   await check("the Requests view shows the requests the gateway served", async () => {
     await tab("requests");

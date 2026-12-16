@@ -420,6 +420,14 @@ input[type="search"]::-webkit-search-cancel-button { display: none; }
 .provider-config-card label small { font-size: 11px; font-weight: 450; color: var(--text3); }
 .provider-config-card label small.ok { color: var(--green); }
 .provider-config-card .input { background: #0b0b0e; }
+.pc-balance { display: flex; align-items: center; gap: 8px; margin-top: 10px; font-size: 12px; }
+.pc-balance-label { font-weight: 500; color: var(--text); white-space: nowrap; }
+.pc-balance-value { flex: 1; min-width: 0; color: var(--text2); overflow-wrap: anywhere; }
+.pc-balance-value.muted { color: var(--text3); }
+.pc-balance-value.warn { color: var(--yellow); }
+.pc-balance-value.bad { color: var(--red); }
+.pc-balance .btn { flex-shrink: 0; }
+.pc-hint { margin-top: 4px; color: var(--text3); font-size: 11px; }
 .provider-config-card .btn-row { margin-top: 14px; }
 .provider-config-card.off { opacity: .62; }
 

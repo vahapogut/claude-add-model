@@ -63,6 +63,7 @@ Aynı işi Google Antigravity için yapan [antigravity-add-model](https://github
 | **İstek denetçisi** | **Requests** sayfasında **Keep contents** anahtarını açınca bir isteğin içeriğini okuyabilirsin: istemcinin isteği, denenen her modele çevrilip gönderilen hâli, sağlayıcının cevabı ve istemciye giden cevap (stream tek mesaj olarak). Varsayılan olarak kapalıdır ve yalnızca bellekte tutulur. Anahtarlar gizlenir, base64 verisi çıkarılır. |
 | **Kurulum kontrolü** | Tek bir sayfa Model Bridge'in **Ready**, **Partly ready** ya da **Not ready** olduğunu söyler. Gateway'i, anahtar deposunu, her sağlayıcının anahtarını, yedek modelleri, Claude Code ayar dosyasını ve son istekleri kontrol eder. Her sorunun yanında, düzeltileceği sayfayı açan bir düğme vardır. **Copy report** sonucu anahtarsız kopyalar, **Test every model** her modele kısa bir istek gönderir. |
 | **Kullanım ve tahmini maliyet** | Her gün ve model için istek, hata ve girdi, önbellekten okunan girdi ve çıktı token sayıları; bilgisayarında 365 gün saklanır. Modele fiyat girersen tahmini maliyeti de gösterir. İstemler ve yanıtlar hiçbir zaman saklanmaz. |
+| **Sağlayıcı bakiyesi** | **Providers** sayfasında **Check balance**, OpenRouter, DeepSeek veya Moonshot (Kimi) hesabında kalan parayı gösterir; sağlayıcı para yüklenene kadar istekleri reddedecekse bunu da söyler. Düğmeye basmadıkça hiçbir şey sorulmaz. OpenRouter hesap kredisini yalnızca yönetim anahtarına (management key) gösterir; normal bir anahtarla, anahtarın limitinde kalan miktarı ya da harcadığı miktarı görürsün. |
 | **Arka planda çalışma** | Gateway uygulamayla birlikte başlayabilir, sistem tepsisinde çalışmayı sürdürebilir ve oturum açıldığında açılabilir. |
 | **Güncelleme bildirimi** | Uygulama açıldığında ve günde bir kez GitHub'da daha yeni bir sürüm olup olmadığına bakar; varsa **Settings** sayfasında sürüm sayfasının bağlantısıyla haber verir. Hiçbir şeyi kendiliğinden indirmez veya kurmaz; kontrol kapatılabilir. |
 | **Sağlayıcı listesini dışa ve içe aktarma** | **Export list**, sağlayıcılarını ve modellerini hiçbir API anahtarı olmadan bir dosyaya kaydeder. **Import list**, ekleyeceği adresleri gösterdikten sonra o dosyada olup sende eksik olanları bu bilgisayarda veya başka birinde ekler. Var olan hiçbir şey değiştirilmez. |
@@ -75,7 +76,7 @@ Uygulama ekran görüntülerindeki veriler demodur. Bunları gerçek uygulamayı
 
 | Pano | Sağlayıcı bağlantıları |
 |---|---|
-| ![İstek ve token toplamları, gateway durumu ve Claude Desktop'ta listelenen modeller](assets/dashboard.png) | ![API anahtarı durumu ve temel URL ile sağlayıcı kartları](assets/providers.png) |
+| ![İstek ve token toplamları, gateway durumu ve Claude Desktop'ta listelenen modeller](assets/dashboard.png) | ![API anahtarı durumu, temel URL ve DeepSeek için kontrol edilen bakiye ile sağlayıcı kartları](assets/providers.png) |
 
 | Sağlayıcıdan model ekleme | Model düzenleme |
 |---|---|
@@ -201,6 +202,7 @@ CLI/IDE bağlantısı Claude Code'un belgelenmiş gateway entegrasyonunu kullan�
 - **Claude Desktop içe aktarması gerçek bir Windows kurulumunda doğrulandı.** Dışa aktarılan yapılandırma başarıyla içe aktarıldı ve DeepSeek V4.1 Flash Code sekmesinin model seçicisinde göründü.
 - **Claude Code CLI, Windows'ta v2.1.216 ile test edildi.** Gateway modeli `/model` listesinde göründü ve terminal isteğine başarıyla yanıt verdi. IDE uzantısı ayrıca test edilmedi.
 - **macOS ve Linux paketleri CI'da oluşturuluyor; ancak Claude Desktop ve Claude Code oturumları bu işletim sistemlerinde henüz elle doğrulanmadı.**
+- **Bakiye kontrolü her sağlayıcının belgelerine göre yazıldı ve yalnızca sahte sağlayıcılarla test edildi.** SiliconFlow sunulmuyor, çünkü bakiyeyi bildiren adresini 2026-08-14'te kapattı.
 - **Claude Desktop'ın yanıt verebilmesi için gateway çalışıyor olmalıdır.** Her gün kullanıyorsan **Start the gateway when Model Bridge opens** ve **Keep running in the tray** seçeneklerini aç.
 - **Bir model, sağlayıcısının sunduğu kadar yeteneklidir.** Bir modeli listelemek ona araç kullanımı, görüntü girdisi, akıl yürütme ya da uzun bağlam penceresi kazandırmaz.
 
@@ -222,7 +224,7 @@ Hazır ayar bir başlangıç noktasıdır, izin listesi değildir. Dört biçimd
 ## Güvenlik
 
 - Gateway yalnızca `127.0.0.1` adresinde, **Settings** sayfasında değiştirmediğin sürece 4317 portunda dinler ve bilgisayarında üretilen anahtarı taşımayan istekleri reddeder.
-- Sağlayıcı API anahtarları ve gateway anahtarı, Electron `safeStorage` ile işletim sisteminin güvenli anahtarlığında şifrelenir. Linux'ta GNOME Keyring, KWallet veya uyumlu bir Secret Service gerekir; güvensiz yedek depolama reddedilir. Sağlayıcı anahtarları yalnızca ilgili modeller kullanıldığında tanımlı uç noktaya gönderilir; kayıtlı anahtarlar pencereye aktarılmaz.
+- Sağlayıcı API anahtarları ve gateway anahtarı, Electron `safeStorage` ile işletim sisteminin güvenli anahtarlığında şifrelenir. Linux'ta GNOME Keyring, KWallet veya uyumlu bir Secret Service gerekir; güvensiz yedek depolama reddedilir. Sağlayıcı anahtarları yalnızca tanımlı sağlayıcıya gönderilir: modelleri kullanıldığında ve **Check balance** düğmesine bastığında. Kayıtlı anahtarlar pencereye aktarılmaz.
 - Uzak sağlayıcılar HTTPS kullanmalıdır. Düz HTTP yalnızca Ollama gibi bilgisayarındaki sunucular için kabul edilir.
 - Ek istek başlıkları şifrelenmeden kaydedilir. Anahtarları API anahtarı alanında tut.
 - Dışa aktarılan dosya gateway anahtarını içerir. Gizli tut.
