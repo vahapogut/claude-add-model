@@ -72,6 +72,8 @@ Model Bridge запускает шлюз на вашем компьютере, �
 
 ## Как это работает
 
+![Claude Desktop и Claude Code отправляют запросы Anthropic Messages в локальный шлюз Model Bridge, а он переводит их в формат провайдера: OpenAI, DeepSeek, OpenRouter, Google Gemini, Z.AI, Ollama и других](assets/how-it-works.png)
+
 1. Добавьте провайдеров и включённые модели в Model Bridge.
 2. Claude Desktop использует импортированный файл стороннего inference. Claude Code CLI использует URL шлюза, локальный токен и настройки обнаружения моделей из пользовательского `settings.json`.
 3. Шлюз отправляет запрос нужному провайдеру и возвращает ответ Claude.

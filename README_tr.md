@@ -105,12 +105,7 @@ Windows'ta Claude Code **v2.1.216** ile doğrulandı: gateway modeli `/model` li
 
 ## Nasıl çalışır
 
-```
-Claude Desktop: Sohbet + Code sekmesi ──Anthropic Messages──▶ Model Bridge gateway ──▶ sağlayıcın
- (model seçicileri)                            127.0.0.1:4317           OpenAI / Gemini / Anthropic biçimi
-Claude Code CLI / IDE ──Anthropic Messages────────────────▶         ▲
- (Diğer modeller)
-```
+![Claude Desktop ve Claude Code, Anthropic Messages isteklerini yerel gateway olan Model Bridge'e gönderir. Model Bridge bunları OpenAI, DeepSeek, OpenRouter, Google Gemini, Z.AI ve Ollama gibi sağlayıcıların biçimine çevirir](assets/how-it-works.png)
 
 1. Model Bridge'de sağlayıcıları ve modelleri eklersin. Her modele `qwen3-coder` gibi dahili bir rota takma adı verilir.
 2. Model Bridge, Claude Desktop'a bu bilgisayardaki gateway'i kullanmasını söyleyen bir yapılandırma dışa aktarır. Desktop rota kimliklerini doğruladığı için kararlı ve opak bir `claude-…` uyumluluk kimliği kullanır, sonra bunu dahili rotaya eşler.

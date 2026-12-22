@@ -72,6 +72,8 @@ Model Bridge आपके कंप्यूटर पर गेटवे चल
 
 ## यह कैसे काम करता है
 
+![Claude Desktop और Claude Code अपने Anthropic Messages अनुरोध लोकल गेटवे Model Bridge को भेजते हैं, जो उन्हें OpenAI, DeepSeek, OpenRouter, Google Gemini, Z.AI और Ollama जैसे प्रदाताओं के फ़ॉर्मेट में बदलता है](assets/how-it-works.png)
+
 1. Model Bridge में प्रदाता जोड़ें और मॉडल सक्षम करें।
 2. Claude Desktop imported third-party inference config इस्तेमाल करता है। Claude Code CLI को user `settings.json` में gateway URL, local token और model discovery settings मिलती हैं।
 3. गेटवे अनुरोध को सही प्रदाता तक भेजता है और उत्तर Claude को लौटाता है।

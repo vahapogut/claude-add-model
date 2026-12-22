@@ -72,6 +72,8 @@ Las capturas de la interfaz usan datos de demostración. Las capturas de Claude 
 
 ## Cómo funciona
 
+![Claude Desktop y Claude Code envían solicitudes Anthropic Messages a Model Bridge, un gateway local que las traduce al formato de cada proveedor, como OpenAI, DeepSeek, OpenRouter, Google Gemini, Z.AI y Ollama](assets/how-it-works.png)
+
 1. Añade proveedores y modelos habilitados en Model Bridge.
 2. Claude Desktop usa el archivo de configuración de inferencia de terceros. Claude Code CLI usa la URL del gateway, el token local y el descubrimiento de modelos que se guardan en el `settings.json` del usuario.
 3. El gateway dirige cada solicitud al proveedor correspondiente y devuelve la respuesta a Claude.

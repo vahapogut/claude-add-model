@@ -72,6 +72,8 @@ Model Bridge 在本机运行网关，将 Claude 请求转换为服务商使用�
 
 ## 工作原理
 
+![Claude Desktop 和 Claude Code 将 Anthropic Messages 请求发送到本地网关 Model Bridge，由它转换为各服务商的格式，例如 OpenAI、DeepSeek、OpenRouter、Google Gemini、Z.AI 和 Ollama](assets/how-it-works.png)
+
 1. 在 Model Bridge 中添加服务商和启用的模型。
 2. Claude Desktop 使用导出的第三方推理配置；Claude Code CLI 使用写入用户 `settings.json` 的网关 URL、访问令牌和模型发现设置。
 3. 网关将请求转发到相应服务商，并把响应返回给 Claude。

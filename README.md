@@ -133,12 +133,7 @@ Verified on Windows with Claude Code **v2.1.216**: the gateway model appeared in
 
 ## How it works
 
-```
-Claude Desktop: Chat + Code tab ──Anthropic Messages──▶ Model Bridge gateway ──▶ your provider
- (model pickers)                         127.0.0.1:4317           OpenAI / Gemini / Anthropic format
-Claude Code CLI / IDE ──Anthropic Messages───────────▶         ▲
- (More models)
-```
+![Claude Desktop and Claude Code send Anthropic Messages requests to Model Bridge, a local gateway that translates them to the format each provider speaks, such as OpenAI, DeepSeek, OpenRouter, Google Gemini, Z.AI, and Ollama](assets/how-it-works.png)
 
 1. You add providers and models in Model Bridge. Each model gets an internal route alias, such as `qwen3-coder`.
 2. Model Bridge exports a configuration file that tells Claude Desktop to use a gateway on this computer. Because Desktop validates gateway IDs, it publishes a stable opaque `claude-…` compatibility ID and maps it to your internal route.

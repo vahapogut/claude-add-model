@@ -72,6 +72,8 @@
 
 ## طريقة العمل
 
+![يرسل Claude Desktop وClaude Code طلبات Anthropic Messages إلى البوابة المحلية Model Bridge، فتحوّلها إلى صيغة كل مزوّد مثل OpenAI وDeepSeek وOpenRouter وGoogle Gemini وZ.AI وOllama](assets/how-it-works.png)
+
 1. أضف المزوّدين وفعّل النماذج في Model Bridge.
 2. يستخدم Claude Desktop ملف إعداد الاستدلال من جهة خارجية. ويستخدم Claude Code CLI عنوان البوابة والرمز المحلي وإعدادات اكتشاف النماذج المحفوظة في `settings.json` للمستخدم.
 3. توجّه البوابة كل طلب إلى المزوّد المناسب وتعيد الرد إلى Claude.
