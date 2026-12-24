@@ -1,5 +1,5 @@
 // Smoke check: runs the built gateway against fake providers on loopback, with the request inspector off and on,
-// the Claude Code settings writer and the usage history against a temporary folder,
+// the Claude Code settings writer, its status line and the usage history against a temporary folder,
 // the setup check, the provider list file, the update check against a fake release server,
 // and the provider balance check against fake providers.
 // Usage: npm run smoke
@@ -142,7 +142,8 @@ const lastSeen = () => seen[seen.length - 1];
   let imageModel;
   let searchModel;
   let cooldowns;
-  const gateway = await startGateway({ port: GW, gatewayToken: TOKEN, profiles: () => profiles, inspect: () => inspecting, imageModel: () => imageModel, searchModel: () => searchModel, cooldowns: () => cooldowns, onLog: (entry, detail) => { logs.push(entry); if (detail) details.set(entry.id, detail); } });
+  let sessions;
+  const gateway = await startGateway({ port: GW, gatewayToken: TOKEN, profiles: () => profiles, inspect: () => inspecting, imageModel: () => imageModel, searchModel: () => searchModel, cooldowns: () => cooldowns, session: (id) => sessions?.session(id), onLog: (entry, detail) => { logs.push(entry); sessions?.record(entry); if (detail) details.set(entry.id, detail); } });
 
   await check("rejects a wrong gateway key and accepts x-api-key", async () => {
     assert.equal((await call("/v1/models", null, { authorization: "Bearer nope" })).status, 401);
@@ -1031,6 +1032,131 @@ const lastSeen = () => seen[seen.length - 1];
     assert.equal(store.has("e"), false);
   });
 
+  // ---------- Claude Code status line ----------
+  const statusLines = () => require(path.join(__dirname, "..", "dist", "status-line.js"));
+  const SESSION = "5f1c1a52-7d1c-4c7e-9a55-0c3f2f1b7a01";
+  const YELLOW = "\u001b[33m", RED = "\u001b[31m", RESET = "\u001b[0m";
+  const lineProvider = { secret: "z-key", profile: { id: "p10", providerId: "custom", label: "Z.ai", apiFormat: "openai", auth: "bearer", enabled: true, maxRetries: 0, upstreamBaseUrl: `http://127.0.0.1:${UP}/oa/v1`,
+    models: [route("glm", "plain", { displayName: "GLM 4.6", contextWindow: 200000, inputPrice: 200, outputPrice: 1000, cachedInputPrice: 50 }), route("glm-free", "plain"), route("glm-air", "rel-down-line", { displayName: "GLM Air", fallbacks: ["glm"] }), route("glm-off", "plain", { enabled: false })] } };
+  profiles.push(lineProvider);
+  /** What Claude Code gives its status line command, shortened. It assumes a window of 1M tokens for a model ID it does not know, and prices every model like a Claude one. */
+  const sessionState = (model, used, extra = {}) => ({
+    session_id: SESSION, cwd: "C:\\work", version: "2.1.345", model: { id: model, display_name: model }, cost: { total_cost_usd: 9.99 },
+    context_window: { context_window_size: 1_000_000, used_percentage: 1, current_usage: used ? { input_tokens: 1000, cache_creation_input_tokens: 5000, cache_read_input_tokens: used - 6000, output_tokens: 700 } : null }, ...extra
+  });
+  const line = async (state) => { const { status, text } = await call("/claude-code/status-line", state, {}); assert.equal(status, 200, text); return text; };
+  const fromSession = (session = SESSION) => ({ authorization: `Bearer ${TOKEN}`, "x-model-bridge-client": "claude-code", "x-claude-code-session-id": session });
+
+  await check("status line: names the model, its provider, and how full the window set for the model is", async () => {
+    for (const id of ["claude-code/glm", "glm", "claude-code/glm[1m]"]) assert.equal(await line(sessionState(id, 76000)), "GLM 4.6 on Z.ai | 38% of 200K context");
+    assert.equal(await line(sessionState("claude-code/glm")), "GLM 4.6 on Z.ai", "nothing is in the context before the first answer");
+  });
+  await check("status line: a model without a window shows its tokens, not a share of the window Claude Code assumes", async () => {
+    assert.equal(await line(sessionState("claude-code/glm-free", 76000)), "glm-free on Z.ai | 76K tokens in context");
+    assert.equal(await line(sessionState("claude-code/gm-pro", 76000)), "gm-pro on Gemini | 8% of 1M context");
+  });
+  await check("status line: the share turns yellow, then red, as the window fills up", async () => {
+    assert.equal(await line(sessionState("glm", 138000)), "GLM 4.6 on Z.ai | 69% of 200K context");
+    assert.equal(await line(sessionState("glm", 140000)), `GLM 4.6 on Z.ai | ${YELLOW}70% of 200K context${RESET}`);
+    assert.equal(await line(sessionState("glm", 180000)), `GLM 4.6 on Z.ai | ${RED}90% of 200K context${RESET}`);
+  });
+  await check("status line: a model that is not enabled is named as such, and a Claude model is shown as Claude Code names it", async () => {
+    // A model chosen for a job has no prefix, and one that was deleted is not in the list any more.
+    for (const [id, alias] of [["claude-code/glm-off", "glm-off"], ["glm-off", "glm-off"], ["deleted[1m]", "deleted"], ["claude-code/claude-mine", "claude-mine"]]) assert.equal(await line(sessionState(id, 76000)), `${YELLOW}${alias} is not enabled in Model Bridge${RESET}`);
+    const opus = sessionState("claude-opus-5-5", 76000);
+    opus.model.display_name = "Opus 5.5"; opus.context_window.context_window_size = 200000;
+    assert.equal(await line(opus), "Opus 5.5 | 38% of 200K context");
+  });
+  await check("status line: control characters in a name do not reach the terminal", async () => {
+    const { profile } = lineProvider; const [glm] = profile.models;
+    profile.label = "Z\u001b[2J.ai"; glm.displayName = "GLM\u001b]0;owned\u0007 4.6\r\n\u009b31m";
+    try { assert.equal(await line(sessionState("glm")), "GLM]0;owned 4.631m on Z[2J.ai"); }
+    finally { profile.label = "Z.ai"; glm.displayName = "GLM 4.6"; }
+    const named = sessionState("claude-opus-5-5"); named.model.display_name = "Opus\u001b[31m";
+    assert.equal(await line(named), "Opus[31m");
+  });
+  await check("status line: adds up what the session's requests cost with your prices, and says when a model had none", async () => {
+    sessions = new (require(path.join(__dirname, "..", "dist", "usage.js")).UsageHistory)(path.join(os.tmpdir(), `model-bridge-smoke-none-${process.pid}.json`), { saveDelayMs: 3_600_000 });
+    const cost = async (model = "glm", session = SESSION) => (await line({ ...sessionState(model), session_id: session })).split(" | ")[1];
+    assert.equal(await cost(), undefined, "Claude Code's own estimate is not shown");
+    await call("/v1/messages", request("glm", false), fromSession());
+    assert.equal(await cost(), "$0.01");
+    // A subagent's requests carry the same session.
+    await call("/v1/messages", request("glm", false), { ...fromSession(), "x-claude-code-agent-id": "agent-1" });
+    assert.equal(await cost(), "$0.02");
+    // Another session, a client that is not Claude Code, and a header that is no ID do not count.
+    await call("/v1/messages", request("an-sonnet", true), fromSession("other-session"));
+    const { "x-model-bridge-client": _, ...notClaudeCode } = fromSession();
+    await call("/v1/messages", request("glm", false), notClaudeCode);
+    await call("/v1/messages", request("glm", false), fromSession("x".repeat(300)));
+    assert.deepEqual([await cost(), await cost("glm", "other-session"), await cost("glm", "x".repeat(300)), logs.at(-1).session], ["$0.02", "$0.0024", undefined, undefined]);
+    await call("/v1/messages", request("glm-free", false), fromSession());
+    assert.equal(await cost(), "at least $0.02");
+  });
+  await check("status line: names the model that answered instead of a failing one, with its window, until that one answers again", async () => {
+    outage.on = true;
+    await call("/v1/messages", request("claude-code/glm-air", false), fromSession());
+    assert.equal(await line(sessionState("claude-code/glm-air", 76000)), `${YELLOW}GLM 4.6 on Z.ai (GLM Air failed)${RESET} | 38% of 200K context | at least $0.03`);
+    assert.match(await line(sessionState("glm")), /^GLM 4\.6 on Z\.ai \|/, "the other model's own line stays as it is");
+    outage.on = false;
+    await call("/v1/messages", request("claude-code/glm-air", false), fromSession());
+    assert.match(await line(sessionState("claude-code/glm-air")), /^GLM Air on Z\.ai \|/);
+    outage.on = true;
+  });
+  await check("status line: asks for no key, refuses another host, and says so when it cannot read the data", async () => {
+    const post = (body, headers = {}) => new Promise((resolve, reject) => {
+      const sent = http.request({ host: "127.0.0.1", port: GW, path: "/claude-code/status-line", method: "POST", headers }, (response) => { let text = ""; response.on("data", (chunk) => (text += chunk)); response.on("end", () => resolve({ status: response.statusCode, type: response.headers["content-type"], text })); });
+      sent.on("error", reject); sent.end(body);
+    });
+    const state = JSON.stringify(sessionState("glm"));
+    const good = await post(state);
+    assert.deepEqual([good.status, good.type, good.text.startsWith("GLM 4.6 on Z.ai")], [200, "text/plain; charset=utf-8", true]);
+    assert.equal((await post(state, { host: "evil.example" })).status, 403);
+    for (const body of ["not json", "[]", "{}", "", `{"pad":"${"x".repeat(1_100_000)}"}`]) assert.deepEqual(await post(body), { status: 400, type: "text/plain; charset=utf-8", text: "Model Bridge could not read Claude Code's status line data." });
+    assert.equal((await call("/claude-code/status-line", null, {})).status, 404);
+  });
+  await check("status line: the command Claude Code runs prints the line in this system's shells, and says so when nothing answers", async () => {
+    const { statusLineCommand } = statusLines();
+    const gone = http.createServer(); await new Promise((resolve) => gone.listen(0, "127.0.0.1", resolve));
+    const closedPort = gone.address().port; await new Promise((resolve) => gone.close(resolve));
+    const gitBash = "C:\\Program Files\\Git\\bin\\bash.exe";
+    // Claude Code runs it in Git Bash on Windows, or in Windows PowerShell when Git Bash is not installed.
+    const shells = process.platform === "win32" ? [["powershell.exe", "-NoProfile", "-Command"], ...(fs.existsSync(gitBash) ? [[gitBash, "-c"]] : [])] : [["/bin/sh", "-c"]];
+    const run = ([file, ...args], command, state) => new Promise((resolve, reject) => {
+      // A proxy set for the terminal must not get the request.
+      const child = require("node:child_process").spawn(file, [...args, command], { windowsHide: true, env: { ...process.env, http_proxy: "http://127.0.0.1:9", ALL_PROXY: "http://127.0.0.1:9" } });
+      const out = []; child.stdout.on("data", (chunk) => out.push(chunk)); child.on("error", reject);
+      child.on("close", (code) => resolve({ code, text: Buffer.concat(out).toString("utf8").trim() }));
+      child.stdin.on("error", () => undefined); child.stdin.end(JSON.stringify(state));
+    });
+    lineProvider.profile.label = "Şirket 编程";
+    try {
+      // The fake provider stands for another program that took the port: it answers 404 with a text of its own.
+      const results = await Promise.all(shells.flatMap((shell) => [GW, closedPort, UP].map((port) => run(shell, statusLineCommand(`http://127.0.0.1:${port}`), sessionState("glm", 140000)))));
+      const answered = { code: 0, text: `GLM 4.6 on Şirket 编程 | ${YELLOW}70% of 200K context${RESET} | at least $0.03` };
+      const silent = { code: 0, text: "Model Bridge does not answer. Is its gateway running?" };
+      assert.deepEqual(results, shells.flatMap(() => [answered, silent, silent]));
+    } finally { lineProvider.profile.label = "Z.ai"; }
+  });
+  await check("status line: Model Bridge knows its own command at any port and on any system, and no other", () => {
+    const { isModelBridgeStatusLine, statusLineCommand } = statusLines();
+    const ours = (command) => isModelBridgeStatusLine({ type: "command", command });
+    for (const platform of ["win32", "darwin", "linux"]) for (const port of [4317, 1024, 65535]) assert.equal(ours(statusLineCommand(`http://127.0.0.1:${port}`, platform)), true, platform);
+    assert.equal(statusLineCommand("http://127.0.0.1:4317", "win32").includes("||"), false, "Windows PowerShell does not know ||");
+    const command = statusLineCommand("http://127.0.0.1:4317", "linux");
+    for (const other of ["~/.claude/statusline.sh", `${command} | sed s/on/at/`, `my-prompt; ${command}`, "npx ccstatusline", "curl https://example.com/claude-code/status-line"]) assert.equal(ours(other), false, other);
+    for (const value of [undefined, null, "curl", {}, { type: "command", command: 7 }]) assert.equal(isModelBridgeStatusLine(value), false);
+  });
+  await check("status line: the example on the Claude Code page shows what the model's own settings give", () => {
+    const { exampleStatusLine } = statusLines();
+    const example = (extra) => exampleStatusLine({ resolved: { profile: lineProvider.profile }, route: route("kimi", "k2", extra) });
+    assert.equal(example({ displayName: "Kimi K2", contextWindow: 262144, inputPrice: 0.6, outputPrice: 2.5 }), "Kimi K2 on Z.ai | 38% of 262K context | $0.42");
+    assert.equal(example({ contextWindow: 32768 }), "kimi on Z.ai | 38% of 33K context");
+    assert.equal(example({}), "kimi on Z.ai | 76K tokens in context");
+  });
+  sessions = undefined;
+  profiles.splice(profiles.indexOf(lineProvider), 1);
+
   // ---------- Claude Code settings file ----------
   const claudeCode = () => require(path.join(__dirname, "..", "dist", "claude-code.js"));
   const BASE = "http://127.0.0.1:4317";
@@ -1167,6 +1293,61 @@ const lastSeen = () => seen[seen.length - 1];
     assert.deepEqual(parseClaudeCodeModels(undefined, ALIASES), {});
     // Saved choices are read back without the list, so one whose model was renamed still shows up, as missing.
     assert.deepEqual(parseClaudeCodeModels({ main: "old-name", other: "x" }), { main: "old-name" });
+  });
+  await check("claude code: switching the status line on adds only the command, and switching it off takes only that out", async () => {
+    const { writeStatusLine } = claudeCode(); const { statusLineCommand } = statusLines();
+    const target = folder("line", mine);
+    await connect(target);
+    const before = read(target);
+    await writeStatusLine(target, true);
+    assert.deepEqual(read(target), { ...before, statusLine: { type: "command", command: statusLineCommand(BASE) } });
+    assert.deepEqual(await status(target), { connected: true, statusLine: true });
+    await writeStatusLine(target, false);
+    assert.deepEqual(read(target), before);
+    assert.equal(copies(target).length, 1, "the connected file holds the gateway token, so it is not copied");
+  });
+  const THEIRS = { type: "command", command: "~/.claude/statusline.sh", padding: 1 };
+  await check("claude code: a status line of the user's own is reported, and put back when Model Bridge's is switched off", async () => {
+    const { writeStatusLine } = claudeCode();
+    const target = folder("line-theirs", JSON.stringify({ statusLine: THEIRS }));
+    assert.deepEqual(await status(target), { connected: false, ownStatusLine: THEIRS });
+    await writeStatusLine(target, true);
+    assert.deepEqual(await status(target), { connected: false, statusLine: true });
+    await writeStatusLine(target, false, THEIRS);
+    assert.deepEqual(read(target), { statusLine: THEIRS });
+    // One the user has set since is left alone.
+    const later = { type: "command", command: "npx ccstatusline" };
+    fs.writeFileSync(target.settingsPath, JSON.stringify({ statusLine: later }));
+    await writeStatusLine(target, false, THEIRS);
+    assert.deepEqual(read(target), { statusLine: later });
+  });
+  await check("claude code: connecting writes the status line only when asked, and moves Model Bridge's own to a new port", async () => {
+    const { statusLineCommand } = statusLines();
+    const connectLine = (target, extra) => claudeCode().connectClaudeCode({ settingsPath: target.settingsPath, baseUrl: target.baseUrl, token: "gw-token", ...extra });
+    const target = folder("line-connect", JSON.stringify({ statusLine: THEIRS }));
+    await connectLine(target);
+    assert.deepEqual(read(target).statusLine, THEIRS);
+    await connectLine(target, { statusLine: true });
+    assert.deepEqual(read(target).statusLine, { type: "command", command: statusLineCommand(BASE) });
+    // Settings the user added to it stay when it moves.
+    fs.writeFileSync(target.settingsPath, JSON.stringify({ ...read(target), statusLine: { ...read(target).statusLine, padding: 2 } }));
+    const moved = "http://127.0.0.1:4400";
+    await connectLine({ ...target, baseUrl: moved }, { previousBaseUrl: BASE });
+    assert.deepEqual(read(target).statusLine, { type: "command", command: statusLineCommand(moved), padding: 2 });
+  });
+  await check("claude code: disconnecting takes the status line out and puts the user's own back", async () => {
+    const off = (target, ownStatusLine) => claudeCode().disconnectClaudeCode({ settingsPath: target.settingsPath, baseUrl: target.baseUrl, ownStatusLine });
+    const target = folder("line-off", JSON.stringify({ theme: "dark", statusLine: THEIRS }));
+    const connectLine = () => claudeCode().connectClaudeCode({ settingsPath: target.settingsPath, baseUrl: target.baseUrl, token: "gw-token", statusLine: true });
+    await connectLine(); await off(target, THEIRS);
+    assert.deepEqual(read(target), { theme: "dark", statusLine: THEIRS });
+    await connectLine(); await off(target);
+    assert.deepEqual(read(target), { theme: "dark" });
+    // A status line the user set while connected is theirs.
+    await connect(target);
+    fs.writeFileSync(target.settingsPath, JSON.stringify({ ...read(target), statusLine: THEIRS }));
+    await off(target, { type: "command", command: "older" });
+    assert.deepEqual(read(target), { theme: "dark", statusLine: THEIRS });
   });
   const readConnection = (target, token) => claudeCode().readClaudeCodeConnection({ settingsPath: target.settingsPath, baseUrl: target.baseUrl }, token);
   await check("claude code: what the settings file holds is read for the setup check, without the token itself", async () => {
@@ -1556,6 +1737,35 @@ const lastSeen = () => seen[seen.length - 1];
     totals.clear();
     assert.deepEqual(totals.rows(), []);
     assert.deepEqual(savedRows("clear"), []);
+  });
+  await check("usage: what each Claude Code session cost is added up, kept over a restart, and cleared with the history", async () => {
+    const first = history("sessions");
+    first.record(served({ session: "s1", cost: 0.5 })); first.record(served({ session: "s1", model: "glm", cost: 0.25 })); first.record(served({ session: "s2" })); first.record(served({ cost: 9 }));
+    assert.equal(first.session("s3"), undefined);
+    first.flush();
+    const second = history("sessions");
+    for (const totals of [first, second]) assert.deepEqual([totals.session("s1").cost, totals.session("s1").unpriced, totals.session("s2").cost, totals.session("s2").unpriced], [0.75, false, undefined, true]);
+    second.record(served({ session: "s1", cost: 0.25 }));
+    assert.equal(second.session("s1").cost, 1);
+    // A request that failed or that the client stopped used no tokens, so it does not make the cost uncertain.
+    second.record({ ...failedRequest(429), session: "s1" });
+    assert.equal(second.session("s1").unpriced, false);
+    second.clear();
+    assert.deepEqual([second.session("s1"), history("sessions").session("s1")], [undefined, undefined]);
+  });
+  await check("usage: only the 200 sessions used last are kept", async () => {
+    const totals = history("many-sessions");
+    for (let n = 0; n < 200; n++) totals.record(served({ session: `s${n}`, cost: 1 }));
+    totals.record(served({ session: "s0", cost: 1 })); totals.record(served({ session: "new", cost: 1 }));
+    totals.flush();
+    for (const kept of [totals, history("many-sessions")]) assert.deepEqual([kept.session("s0")?.cost, kept.session("s1"), kept.session("s2")?.cost, kept.session("new")?.cost], [2, undefined, 1, 1]);
+  });
+  await check("usage: sessions that are not valid are skipped when the file is read", async () => {
+    fs.writeFileSync(path.join(sandbox, "bad-sessions.json"), JSON.stringify({ version: 1, rows: [], sessions: [null, { id: 7, cost: 1 }, { id: "minus", cost: -1 }, { id: "text", cost: "1" }, { id: "good", cost: 1 }] }));
+    const totals = history("bad-sessions");
+    assert.deepEqual(["7", "minus", "text", "good"].map((id) => totals.session(id)?.cost), [undefined, undefined, undefined, 1]);
+    fs.writeFileSync(path.join(sandbox, "old-sessions.json"), JSON.stringify({ version: 1, rows: [], sessions: "none" }));
+    assert.deepEqual(history("old-sessions").rows(), []);
   });
   await check("usage: cached input uses its own price when set, the input price otherwise", async () => {
     const tokens = { inputTokens: 1_000_000, cacheWriteTokens: 0, cacheReadTokens: 2_000_000, outputTokens: 500_000 };

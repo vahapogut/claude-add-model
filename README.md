@@ -58,6 +58,7 @@ It is the sister project of [antigravity-add-model](https://github.com/vahapogut
 | **Web search for your models** | Claude Code's web search runs only on Anthropic's API. Choose one of your models whose provider can search (OpenAI with the Responses format, Anthropic, Google Gemini, or OpenRouter) under **Search the web with**, and Claude Code's searches run on it, with the pages it found as links. A model whose own provider can search does its own searches. Any other model answers that no search was done, instead of answering from memory. |
 | **Retries and fallbacks** | Network errors, rate limits, and server errors are retried. If a model keeps failing before it starts answering, up to three fallback models are tried in order, across providers. A model that still fails is [set aside](#when-a-model-fails) for a minute, longer if it fails again, so its fallbacks answer without waiting for it. |
 | **Models for each Claude Code job** | Choose which of your models Claude Code uses for new sessions, subagents, background tasks, and when something asks for `sonnet`, `opus`, or `fable`. Requests for a model that no route answers are listed as **Not routed**. |
+| **Status line for Claude Code** | A [line under Claude Code's prompt](#status-line) in the terminal says which of your models answers, how full its context window is, and what the session has cost at your prices. When a fallback answered instead, it names that model and the one that failed. Off until you switch it on. |
 | **Request settings** | Extra request headers, response timeout, and retry count for each provider. |
 | **Gateway port** | The gateway listens on port 4317 unless you choose another in **Settings**, for example when another program uses 4317. Claude Code's settings follow the new port at once; Claude Desktop needs its configuration exported and imported again. When the port is taken as the gateway starts, Model Bridge says so and names a free port. |
 | **Provider list export and import** | **Export list** saves your providers and models to a file without any API key. **Import list** adds what is missing from such a file, on this or another computer, after showing you the addresses it would add. Nothing you already have is changed. |
@@ -118,6 +119,10 @@ The app screenshots show demo data and are produced by `npm run e2e`, which driv
 **A model for each Claude Code job**
 
 ![Lists for new sessions, subagents, background tasks, and the sonnet, opus, and fable names, each set to one of your models or Not set](assets/claude-code-models.png)
+
+**Status line for Claude Code**
+
+![Status line section with its switch on and an example line for GLM 4.6 on OpenRouter: 38% of its 200K context in use and a cost of $0.42](assets/claude-code-status-line.png)
 
 **Claude Desktop Code model picker**
 
@@ -242,6 +247,26 @@ On the same page, choose a model for each job Claude Code has. While Claude Code
 
 With no model for new sessions and none picked with `/model`, Claude Code asks for a Claude model that no route answers, and the request fails. Model Bridge lists every such request in **Requests** as **Not routed**, under the ID the client asked for, so a job that still needs a model shows up there. Claude Code itself shows its own message for it, not the gateway's.
 
+#### Status line
+
+On the same page, switch on **Show Model Bridge's status line in Claude Code** to get a line like this under the prompt in the terminal:
+
+```text
+GLM 4.6 on Z.ai | 38% of 200K context | $0.42
+```
+
+| Part | What it shows |
+|---|---|
+| Model | The model your session runs on and its provider. When a fallback answered instead, the line names both models: `GLM 4.6 on Z.ai (GLM Air failed)`. |
+| Context | How much of the model's **Context window** the latest request filled, in yellow from 70% and in red from 90%. A model with a 1M-context variant and no window of its own is measured against 1M. For any other model without a window, the line shows the tokens in use. |
+| Cost | What the session's requests have cost at the prices you set, with those of its subagents, image descriptions, and web searches. `at least` before the amount means that some requests went to a model without prices. With no prices at all, the cost is left out. |
+
+While Claude Code is connected, the switch changes its settings file right away and sessions open in a terminal show the line at once. Otherwise **Configure CLI and IDE** writes it. A status line of your own that is already in the file is kept aside, and comes back when you switch this one off or select **Disconnect**.
+
+While the gateway is stopped, the line reads `Model Bridge does not answer. Is its gateway running?` If no line shows at all, you may not have trusted the folder yet, `disableAllHooks` may be on in Claude Code's settings, or the project may set a status line of its own. On Linux the line needs `curl`, which some distributions do not install by default.
+
+To add something to the line, write a [status line script](https://code.claude.com/docs/en/statusline) of your own. Send the JSON Claude Code gives it to `http://127.0.0.1:4317/claude-code/status-line` and print the answer along with your part. No key is needed.
+
 ## Images for models that cannot read them
 
 Many local and low-cost models cannot read images, and their provider answers a request with an image with an error. For such a model, open its **Edit** window and switch off **Reads images**. Then, on the **Models** page, choose one of your models that can read images under **Describe images with**.
@@ -323,6 +348,7 @@ A problem has a button that opens the page where it is fixed, or starts the gate
 - **Claude Desktop import was verified on a real Windows installation.** The exported configuration was imported successfully, and DeepSeek V4.1 Flash appeared in the Code tab's model picker.
 - **Claude Code CLI was verified on Windows with v2.1.216.** The gateway model appeared in `/model` and successfully answered a terminal prompt. The IDE extension setup has not been tested separately.
 - **The model choices for each Claude Code job were checked with v2.1.345 on Windows**, in `claude -p` runs through the gateway against a simulated provider: new sessions, subagents, the every-subagent box, and the `haiku`, `sonnet`, `opus`, and `fable` names each reached the chosen model. No background task ran in those runs, so that use of the background model was not seen. They were not tried with real providers.
+- **The status line was checked with v2.1.345 on Windows**, in a terminal session through the gateway against a simulated provider: the model, its context, and the cost showed after the first answer, a fallback was named, and switching the line off and on showed in the open session.
 - **macOS and Linux packages build in CI, but their Claude Desktop and Claude Code sessions have not yet been manually verified on those operating systems.**
 - **The balance check follows each provider's documentation and was tested against simulated providers only.** SiliconFlow is not offered, because it retired the endpoint that reported its balance on 2026-08-14.
 - **The gateway must be running** for Claude Desktop to answer. Turn on **Start the gateway when Model Bridge opens** and **Keep running in the tray** if you use it daily.
@@ -336,7 +362,7 @@ A problem has a button that opens the page where it is fixed, or starts the gate
 - Token counts before a request are exact for the Anthropic format and estimated for the others. Counts after a request come from the provider when it reports them.
 - Gemini thought signatures are kept in memory. A tool call that started before a gateway restart loses its signature.
 - A fallback model takes over only before the first model starts answering. A stream that breaks midway is not restarted.
-- Cost on the **Usage** page is an estimate. It uses the prices you entered and the token counts the provider reported, prices cache writes as normal input, and covers only requests made after the prices were set. Your provider's invoice is the reference.
+- Cost on the **Usage** page and in the status line is an estimate. It uses the prices you entered and the token counts the provider reported, prices cache writes as normal input, and covers only requests made after the prices were set. Your provider's invoice is the reference.
 
 ## Provider presets
 
@@ -347,6 +373,7 @@ A preset is a starting point, not an allowlist. Any server that speaks one of th
 ## Security
 
 - The gateway listens on `127.0.0.1` only, on port 4317 unless you change it in **Settings**, and rejects requests without the key generated on your computer.
+- The status line's address is an exception and answers without the key, because other users of the computer could read a key in the command Claude Code runs. A program on your computer can learn from it whether you have a model with a given ID, that model's name, provider, and context window, and what a session has cost if it knows the session's ID. The address changes nothing and keeps nothing it is sent.
 - Provider API keys and the gateway key are encrypted at rest with the operating system's secure keychain through Electron `safeStorage`. On Linux, a GNOME Keyring, KWallet, or compatible Secret Service must be available; insecure fallback storage is rejected. Provider keys are sent only to their configured provider: when its models are used, and when you press **Check balance**. The window never receives saved keys.
 - Remote providers must use HTTPS. Plain HTTP is accepted only for servers on your computer, such as Ollama.
 - Extra request headers are saved unencrypted, so keep keys in the API key field.
@@ -357,7 +384,7 @@ A preset is a starting point, not an allowlist. Any server that speaks one of th
 - With a model chosen under **Describe images with**, images sent to a model that cannot read them also go to the chosen model's provider. Descriptions are kept in memory only.
 - The words Claude Code searches for go to the provider of the model that runs the search, which searches with its own search service.
 - **Copy report** on the **Setup check** page replaces provider keys and the gateway key with `[redacted]`, and your home folder with `~`. The report still names your providers and models and quotes the latest error messages, so read it before you post it.
-- Usage totals are saved unencrypted in `usage.json` in the app's data folder. They hold dates, provider and model names, counts, and estimated cost, never prompts or answers. **Clear history** on the **Usage** page empties the file.
+- Usage totals are saved unencrypted in `usage.json` in the app's data folder. They hold dates, provider and model names, counts, and estimated cost, never prompts or answers. The IDs of the 200 latest Claude Code sessions are kept there with the cost of each, for the status line. **Clear history** on the **Usage** page empties the file.
 - With **Check for a new version automatically** on (the default), Model Bridge asks GitHub's API for the latest release when it opens and once a day. The request carries no version, identifier, or data about your providers and usage; GitHub sees your IP address, as with any request. Nothing is downloaded or installed, and the link in the notice only ever opens this project's release pages. Turn the check off in **Settings**.
 - The window loads no remote content and has no network access of its own.
 
@@ -366,8 +393,8 @@ A preset is a starting point, not an allowlist. Any server that speaks one of th
 | Command | What it does |
 |---|---|
 | `npm run dev` | Builds and opens the app. |
-| `npm run smoke` | Runs 17 gateway checks against simulated providers: routing, translation, streaming, retries, fallbacks, and errors. |
-| `npm run e2e` | Opens the real app with a throwaway data folder, runs 19 checks through the window, and regenerates the screenshots in `assets/`. Your saved providers and keys are not read. |
+| `npm run smoke` | Runs the gateway checks against simulated providers: routing, translation, streaming, retries, fallbacks, errors, and more. |
+| `npm run e2e` | Opens the real app with a throwaway data folder, runs its checks through the window, and regenerates the screenshots in `assets/`. Your saved providers and keys are not read. |
 | `npm run icon` | Regenerates `build/icon.png`. |
 
 ```
@@ -387,6 +414,7 @@ src/renderer/      the window
 - [Claude Desktop model picker configuration](https://support.claude.com/en/articles/18466097-plan-for-restricted-models-and-access-programs)
 - [Claude Code gateway compatibility guide](https://code.claude.com/docs/en/llm-gateway-protocol)
 - [Claude Code model configuration](https://code.claude.com/docs/en/model-config)
+- [Claude Code status line](https://code.claude.com/docs/en/statusline)
 - [OpenAI Chat Completions API](https://platform.openai.com/docs/api-reference/chat/create)
 - [OpenAI Responses API](https://platform.openai.com/docs/api-reference/responses/create)
 - [Gemini content generation API](https://ai.google.dev/api/generate-content)

@@ -138,7 +138,8 @@ export async function readSettings(): Promise<AppSettings> {
     const searchModel = isRecord(parsed) && typeof parsed.searchModel === "string" ? parsed.searchModel.trim() : "";
     let gatewayPort = DEFAULT_SETTINGS.gatewayPort;
     try { gatewayPort = parseGatewayPort(isRecord(parsed) ? parsed.gatewayPort ?? gatewayPort : gatewayPort); } catch { /* a port that is not allowed is replaced by the default */ }
-    return { ...mergeSettings(DEFAULT_SETTINGS, parsed), gatewayPort, claudeCodeModels, ...(imageModel ? { imageModel } : {}), ...(searchModel ? { searchModel } : {}) };
+    const ownStatusLine = isRecord(parsed) ? parsed.ownStatusLine : undefined;
+    return { ...mergeSettings(DEFAULT_SETTINGS, parsed), gatewayPort, claudeCodeModels, ...(ownStatusLine !== undefined ? { ownStatusLine } : {}), ...(imageModel ? { imageModel } : {}), ...(searchModel ? { searchModel } : {}) };
   } catch { return { ...DEFAULT_SETTINGS }; }
 }
 
@@ -151,6 +152,14 @@ export async function writeSettings(current: AppSettings, patch: unknown): Promi
 
 export async function writeClaudeCodeModels(current: AppSettings, claudeCodeModels: ClaudeCodeModels): Promise<AppSettings> {
   const next = { ...current, claudeCodeModels };
+  await writeJson(settingsPath(), next);
+  return next;
+}
+
+/** Saves whether Claude Code gets Model Bridge's status line, and the user's own one it takes the place of; undefined when there is none. */
+export async function writeStatusLineChoice(current: AppSettings, claudeCodeStatusLine: boolean, ownStatusLine: unknown): Promise<AppSettings> {
+  const { ownStatusLine: _, ...rest } = current;
+  const next: AppSettings = { ...rest, claudeCodeStatusLine, ...(ownStatusLine !== undefined ? { ownStatusLine } : {}) };
   await writeJson(settingsPath(), next);
   return next;
 }

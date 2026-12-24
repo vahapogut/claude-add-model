@@ -333,6 +333,11 @@
           </div>
         </div>
       </div>
+      <div class="form-section" id="cc-status-line">
+        <div class="section-head"><div><h3>Status line</h3><p>A line under Claude Code's prompt in the terminal: which of your models answers, how full its context window is, and what the session has cost at your prices. It also says when a fallback answered instead.</p></div></div>
+        <div class="line-example"><span class="field-label">Example with your model</span><code id="cc-status-line-example"></code></div>
+        <label class="setting"><span class="switch"><input type="checkbox" id="cc-status-line-on" /><span class="switch-track"></span></span><span class="setting-copy"><b>Show Model Bridge's status line in Claude Code</b><small>A context window and prices are set when you edit a model. Without them, the line shows the tokens in use and leaves the cost out.</small><small id="cc-status-line-note"></small></span></label>
+      </div>
       <div class="form-section">
         <div class="section-head"><div><h3>CLI and IDE model discovery</h3><p>Claude Code asks the gateway for enabled models at startup. Model Bridge gives its picker-compatible model IDs a private prefix, then maps each request back to the provider model you configured.</p></div></div>
         <div class="config-row">

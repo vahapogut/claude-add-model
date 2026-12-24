@@ -4,10 +4,11 @@ import { randomBytes } from "node:crypto";
 import { basename, isAbsolute, join } from "node:path";
 import { APP_VERSION, DEFAULT_SETTINGS, type AppSettings, type ClaudeCodeModels, type RequestLogEntry, type ResolvedProfile } from "../config";
 import { desktopGatewayModelId, discoverProviderModels, listCandidates, probeRoute, startGateway, type GatewayHandle } from "../gateway";
-import { deleteProfile, getProfileWithSecret, importProviders, publicProfile, readSettings, readStore, resolveEnabledProfiles, saveProfile, setProfileEnabled, writeClaudeCodeModels, writeGatewayPort, writeImageModel, writeSearchModel, writeSettings } from "./store";
+import { deleteProfile, getProfileWithSecret, importProviders, publicProfile, readSettings, readStore, resolveEnabledProfiles, saveProfile, setProfileEnabled, writeClaudeCodeModels, writeGatewayPort, writeImageModel, writeSearchModel, writeSettings, writeStatusLineChoice } from "./store";
 import { secureStorageAvailable, secureStorageUnavailableMessage } from "./secure-storage";
 import { PROVIDERS } from "../providers";
-import { claudeCodeStatus, connectClaudeCode, disconnectClaudeCode, parseClaudeCodeModels, readClaudeCodeConnection, type ClaudeCodeTarget } from "../claude-code";
+import { claudeCodeStatus, connectClaudeCode, disconnectClaudeCode, parseClaudeCodeModels, readClaudeCodeConnection, writeStatusLine, type ClaudeCodeTarget } from "../claude-code";
+import { exampleStatusLine } from "../status-line";
 import { UsageHistory } from "../usage";
 import { RELEASES_PAGE, UpdateChecker } from "../update";
 import { buildProviderList, readProviderList } from "../provider-list";
@@ -208,7 +209,7 @@ function quoteDesktopExecArgument(value: string): string {
 function gatewayAddress(port = settings.gatewayPort): string { return `http://127.0.0.1:${port}`; }
 
 async function launchGateway(port: number): Promise<GatewayHandle> {
-  return startGateway({ port, gatewayToken: await getLocalGatewayState(), profiles: () => activeProfiles, inspect: () => settings.inspectRequests, imageModel: () => settings.imageModel, searchModel: () => settings.searchModel, cooldowns: () => settings.setAsideFailingModels ? cooldowns : undefined, onLog: pushLog });
+  return startGateway({ port, gatewayToken: await getLocalGatewayState(), profiles: () => activeProfiles, inspect: () => settings.inspectRequests, imageModel: () => settings.imageModel, searchModel: () => settings.searchModel, cooldowns: () => settings.setAsideFailingModels ? cooldowns : undefined, session: (id) => usage.session(id), onLog: pushLog });
 }
 
 async function startGatewayNow(): Promise<void> {
@@ -472,13 +473,22 @@ function registerIpc(): void {
   ipcMain.handle("claude-code:status", async (event) => {
     assertTrusted(event);
     const target = claudeCodeTarget();
-    return { ...await claudeCodeStatus(target), settingsPath: target.settingsPath };
+    return { ...await claudeCodeStatus(target), settingsPath: target.settingsPath, statusLineExample: await statusLineExample() };
   });
 
   ipcMain.handle("claude-code:disconnect", async (event) => {
     assertTrusted(event);
     const target = claudeCodeTarget();
-    return { ...await disconnectClaudeCode({ ...target, aliases: await modelBridgeAliases(settings.claudeCodeModels) }), settingsPath: target.settingsPath };
+    const result = await disconnectClaudeCode({ ...target, aliases: await modelBridgeAliases(settings.claudeCodeModels), ownStatusLine: settings.ownStatusLine });
+    // It is back in the file, or the user has set another one since.
+    if (result.changed && settings.ownStatusLine !== undefined) settings = await writeStatusLineChoice(settings, settings.claudeCodeStatusLine, undefined);
+    return { ...result, settings, settingsPath: target.settingsPath };
+  });
+
+  ipcMain.handle("claude-code:status-line", async (event, on: unknown) => {
+    assertTrusted(event);
+    if (typeof on !== "boolean") throw new Error("The status line choice is invalid.");
+    return switchStatusLine(on);
   });
 
   // A choice that is already saved may name a model renamed since, so it is accepted again unchanged.
@@ -558,14 +568,42 @@ function registerIpc(): void {
 }
 
 /** `previousBaseUrl`: the gateway's address before its port changed, so a file that points there is not copied. */
-async function configureClaudeCode(previousBaseUrl?: string): Promise<{ settingsPath: string; models: number; backupPath?: string }> {
+async function configureClaudeCode(previousBaseUrl?: string): Promise<{ settingsPath: string; models: number; settings: AppSettings; backupPath?: string }> {
   const routes = (await usableProfiles()).flatMap((profile) => profile.models.filter((model) => model.enabled));
   if (!routes.length) throw new Error("Enable at least one model route before connecting Claude Code.");
 
   const target = claudeCodeTarget();
   const models = settings.claudeCodeModels;
-  const result = await connectClaudeCode({ ...target, token: await getLocalGatewayState(), models, aliases: await modelBridgeAliases(models), ...(previousBaseUrl ? { previousBaseUrl } : {}) });
-  return { settingsPath: target.settingsPath, models: routes.length, ...result };
+  const before = await claudeCodeStatus({ ...target, baseUrl: previousBaseUrl ?? target.baseUrl });
+  // In a file that is already connected, a status line other than Model Bridge's was set since, so it stays.
+  const statusLine = settings.claudeCodeStatusLine && !before.connected;
+  if (statusLine && !before.statusLine) settings = await writeStatusLineChoice(settings, true, before.ownStatusLine);
+  const result = await connectClaudeCode({ ...target, token: await getLocalGatewayState(), models, aliases: await modelBridgeAliases(models), statusLine, ...(previousBaseUrl ? { previousBaseUrl } : {}) });
+  return { settingsPath: target.settingsPath, models: routes.length, settings, ...result };
+}
+
+/** Puts Model Bridge's status line in Claude Code's settings or takes it out. While Claude Code is not connected the choice is only saved, and connecting writes it. */
+async function switchStatusLine(on: boolean): Promise<{ settings: AppSettings; written: boolean; ownIsBack: boolean }> {
+  const target = claudeCodeTarget();
+  const { connected, statusLine, ownStatusLine } = await claudeCodeStatus(target);
+  if (on) {
+    const write = connected && !statusLine;
+    // The user's own one is saved before the file changes, so it is never lost.
+    settings = await writeStatusLineChoice(settings, true, write ? ownStatusLine : settings.ownStatusLine);
+    if (write) await writeStatusLine(target, true);
+    return { settings, written: connected, ownIsBack: false };
+  }
+  const kept = settings.ownStatusLine;
+  if (statusLine) await writeStatusLine(target, false, kept);
+  settings = await writeStatusLineChoice(settings, false, undefined);
+  return { settings, written: statusLine === true, ownIsBack: statusLine === true && kept !== undefined };
+}
+
+/** The status line with made-up numbers for the model new sessions start on, or else for the first one clients can use. */
+async function statusLineExample(): Promise<string | undefined> {
+  const models = listCandidates((await usableProfiles()).map((profile) => ({ profile })));
+  const example = models.find(({ route }) => route.desktopModelId === settings.claudeCodeModels.main) ?? models[0];
+  return example && exampleStatusLine(example);
 }
 
 /** Values Model Bridge may have written for a Claude Code job: every saved alias and every chosen one. */

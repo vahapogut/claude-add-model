@@ -80,6 +80,8 @@ export interface RequestLogEntry {
   hasDetail?: true;
   /** The request carried the header Model Bridge adds to Claude Code's settings, so it came from Claude Code CLI or IDE. */
   client?: "claude-code";
+  /** ID of the Claude Code session the request belongs to. */
+  session?: string;
   /** This request asked the model that describes images to describe one for the model with this alias. */
   describedFor?: string;
   /** Images replaced by a description, because the model that answered cannot read images. */
@@ -108,6 +110,10 @@ export interface AppSettings {
   /** The port the gateway listens on, on 127.0.0.1. Saved only through `writeGatewayPort`, after `parseGatewayPort` checks it. */
   gatewayPort: number;
   claudeCodeModels: ClaudeCodeModels;
+  /** Write Model Bridge's status line to Claude Code's settings when it is connected. */
+  claudeCodeStatusLine: boolean;
+  /** The user's own `statusLine` that Model Bridge's took the place of in Claude Code's settings. Put back when Model Bridge's is taken out. */
+  ownStatusLine?: unknown;
   /** Alias of the model that describes images for models that cannot read them. */
   imageModel?: string;
   /** Alias of the model that runs the web searches Claude Code asks for. */
@@ -139,7 +145,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   inspectRequests: false,
   setAsideFailingModels: true,
   gatewayPort: 4317,
-  claudeCodeModels: {}
+  claudeCodeModels: {},
+  claudeCodeStatusLine: false
 };
 
 export const DEFAULT_TIMEOUT_SEC = 600;

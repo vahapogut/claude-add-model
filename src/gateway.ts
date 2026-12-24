@@ -5,14 +5,16 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { APP_VERSION, DEFAULT_MAX_RETRIES, DEFAULT_TIMEOUT_SEC, type ApiFormat, type ModelRoute, type ProviderProfile, type RequestLogEntry, type ResolvedProfile } from "./config";
 import { StreamAdapter, UpstreamStreamError, anthroError, array, asObj, emitCompleteAsStream, estimateInputTokens, isObj, normalizeProviderResponse, str, toProviderRequest, wantsThinking, type Obj } from "./translate";
-import { requestCost } from "./usage";
+import { requestCost, type SessionUsage } from "./usage";
 import { applyLimits } from "./limits";
 import { Trace, type RequestDetail, type TryTrace } from "./inspector";
 import { DESCRIBE_MAX_TOKENS, DESCRIBE_PROMPT, DescriptionCache, LEFT_OUT, describedText, hasImages, imageKey, leftOutText, replaceImages } from "./images";
 import { NOT_SEARCHED, isSearchRequest, notSearchedText, searchBody, searchContent, searchKind, searchQuery, searchSources, withSearch, type SearchKind } from "./web-search";
 import type { Cooldowns } from "./cooldown";
+import { STATUS_LINE_PATH, statusLineText } from "./status-line";
 
 const MAX_BODY_BYTES = 64 * 1024 * 1024;
+const MAX_STATUS_LINE_BYTES = 1024 * 1024;
 const REQUEST_TIMEOUT_MS = 30 * 60 * 1000;
 const MAX_FALLBACKS = 3;
 const RETRYABLE = new Set([408, 429, 500, 502, 503, 504, 529]);
@@ -21,6 +23,7 @@ const CONTEXT_OVERFLOW = /context (?:length|window)|maximum context|too many tok
 // Older Claude Code builds only accept discovered model IDs that begin with "claude" or "anthropic".
 const CLAUDE_CODE_MODEL_PREFIX = "claude-code/";
 const LEGACY_CLAUDE_CODE_MODEL_PREFIX = "model-bridge/claude-code/";
+const SESSION_ID = /^[\w-]{1,100}$/;
 
 export interface GatewayOptions {
   port: number;
@@ -35,6 +38,8 @@ export interface GatewayOptions {
   searchModel?: () => string | undefined;
   /** Read on every request: while it returns a store, a model that keeps failing is tried after its fallbacks for a while. */
   cooldowns?: () => Cooldowns | undefined;
+  /** What a Claude Code session has used so far, for its status line. */
+  session?: (id: string) => SessionUsage | undefined;
   onLog?: (entry: RequestLogEntry, detail?: RequestDetail) => void;
 }
 export interface GatewayHandle { close(): Promise<void>; }
@@ -43,9 +48,11 @@ export interface Candidate { resolved: ResolvedProfile; route: ModelRoute; }
 export interface ProbeResult { ok: boolean; status: number; durationMs: number; detail: string; }
 interface Outcome { response?: Response; status: number; errorBody: string; retryAfter: string | null; attempts: number; /** Why the gateway itself did not send the request to this model. */ refusal?: string; }
 interface Meter { inputTokens: number; outputTokens: number; cacheReadTokens?: number; cacheWriteTokens?: number; }
-interface ImageContext { all: Candidate[]; options: GatewayOptions; descriptions: DescriptionCache; incoming: IncomingHttpHeaders; signal: AbortSignal; client: Pick<RequestLogEntry, "client">; }
+/** Where a request came from, for its entry and those of the requests made on its behalf. */
+type Client = Pick<RequestLogEntry, "client" | "session">;
+interface ImageContext { all: Candidate[]; options: GatewayOptions; descriptions: DescriptionCache; incoming: IncomingHttpHeaders; signal: AbortSignal; client: Client; }
 interface Prepared { body: Obj; described: number; leftOut: number; }
-interface SearchContext { all: Candidate[]; options: GatewayOptions; incoming: IncomingHttpHeaders; signal: AbortSignal; client: Pick<RequestLogEntry, "client">; }
+interface SearchContext { all: Candidate[]; options: GatewayOptions; incoming: IncomingHttpHeaders; signal: AbortSignal; client: Client; }
 
 export async function discoverProviderModels(options: DiscoveryOptions): Promise<string[]> {
   const target = discoveryEndpoint(options);
@@ -116,6 +123,18 @@ export function desktopGatewayModelId(profileId: string, route: Pick<ModelRoute,
   return `claude-${suffix}`;
 }
 
+/** The alias in a client's model ID, without the prefix Claude Code's picker needs and its suffix for a 1M window. */
+function aliasIn(modelId: string): string {
+  const id = modelId.replace(/\[1m\]$/i, "");
+  const prefix = [CLAUDE_CODE_MODEL_PREFIX, LEGACY_CLAUDE_CODE_MODEL_PREFIX].find((value) => id.startsWith(value));
+  return prefix ? id.slice(prefix.length) : id;
+}
+
+function findCandidate(candidates: Candidate[], alias: string): Candidate | undefined {
+  return candidates.find((candidate) => desktopGatewayModelId(candidate.resolved.profile.id, candidate.route) === alias)
+    ?? candidates.find((candidate) => candidate.route.desktopModelId === alias);
+}
+
 function anthropicFamily(modelId: string): string | undefined {
   return /^claude-(sonnet|opus|haiku|fable|mythos)-/i.exec(modelId)?.[1]?.toLowerCase();
 }
@@ -141,6 +160,7 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse,
     sendJson(response, 200, { data, has_more: false, first_id: data[0]?.id ?? null, last_id: data[data.length - 1]?.id ?? null });
     return;
   }
+  if (request.method === "POST" && pathname === STATUS_LINE_PATH) { await answerStatusLine(request, response, options); return; }
   const isCount = pathname === "/v1/messages/count_tokens";
   if (request.method !== "POST" || (pathname !== "/v1/messages" && !isCount)) {
     sendJson(response, 404, anthroError("not_found_error", "Route not found."));
@@ -170,13 +190,11 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse,
   const trace = !isCount && options.inspect?.() ? new Trace(request.method ?? "POST", pathname, request.headers, body) : undefined;
   // Model Bridge adds this header to Claude Code's settings, so it tells Claude Code CLI and IDE requests from the rest.
   const fromClaudeCode = request.headers["x-model-bridge-client"] === "claude-code";
-  const client = fromClaudeCode ? { client: "claude-code" as const } : {};
+  const session = request.headers["x-claude-code-session-id"];
+  const client: Client = fromClaudeCode ? { client: "claude-code", ...(typeof session === "string" && SESSION_ID.test(session) ? { session } : {}) } : {};
   const all = listCandidates(options.profiles());
   const requested = (body.model as string).replace(/\[1m\]$/i, "");
-  const routeAlias = requested.startsWith(CLAUDE_CODE_MODEL_PREFIX) ? requested.slice(CLAUDE_CODE_MODEL_PREFIX.length)
-    : requested.startsWith(LEGACY_CLAUDE_CODE_MODEL_PREFIX) ? requested.slice(LEGACY_CLAUDE_CODE_MODEL_PREFIX.length) : requested;
-  const primary = all.find((candidate) => desktopGatewayModelId(candidate.resolved.profile.id, candidate.route) === routeAlias)
-    ?? all.find((candidate) => candidate.route.desktopModelId === routeAlias);
+  const primary = findCandidate(all, aliasIn(requested));
   if (!primary) {
     const message = `Model Bridge has no enabled model called "${requested}".${fromClaudeCode ? " On Model Bridge's Claude Code page, choose which of your models Claude Code uses for each job." : ""}`;
     const payload = anthroError("not_found_error", message);
@@ -262,6 +280,24 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse,
     else if (!response.destroyed && !response.writableEnded) response.destroy();
     log(502, undefined, message);
   }
+}
+
+/**
+ * Answers the command in Claude Code's settings with the line to show under its prompt.
+ * Asks for no key, since that command can be read by other users of the computer. It changes nothing and tells only about the model and session it is asked for.
+ */
+async function answerStatusLine(request: IncomingMessage, response: ServerResponse, options: GatewayOptions): Promise<void> {
+  let state: unknown;
+  try { state = JSON.parse((await readBody(request, MAX_STATUS_LINE_BYTES)).toString("utf8")); } catch { /* answered below */ }
+  const model = str(asObj(asObj(state).model).id);
+  if (!model) { sendText(response, 400, "Model Bridge could not read Claude Code's status line data."); return; }
+  const all = listCandidates(options.profiles());
+  const alias = aliasIn(model);
+  const asked = findCandidate(all, alias);
+  const session = options.session?.(str(asObj(state).session_id));
+  const answeredBy = asked && session?.answeredBy.get(asked.route.desktopModelId);
+  const answering = answeredBy ? all.find((candidate) => candidate.route.desktopModelId === answeredBy) : undefined;
+  sendText(response, 200, statusLineText(asObj(state), { alias, asked, answering, session }));
 }
 
 /** Replaces each image with a description by the model the user chose, or with a note that says why there is none. */
@@ -631,6 +667,10 @@ function copyResponseHeaders(source: Headers, target: ServerResponse): void {
 function sendJson(response: ServerResponse, status: number, payload: unknown): void {
   if (response.destroyed || response.writableEnded) return;
   const data = JSON.stringify(payload); response.writeHead(status, { "content-type": "application/json; charset=utf-8", "content-length": Buffer.byteLength(data), "cache-control": "no-store" }); response.end(data);
+}
+function sendText(response: ServerResponse, status: number, text: string): void {
+  if (response.destroyed || response.writableEnded) return;
+  response.writeHead(status, { "content-type": "text/plain; charset=utf-8", "content-length": Buffer.byteLength(text), "cache-control": "no-store" }); response.end(text);
 }
 export function validateBaseUrl(value: string): URL {
   let url: URL; try { url = new URL(value); } catch { throw new Error("Provider API URL must be an absolute URL."); }

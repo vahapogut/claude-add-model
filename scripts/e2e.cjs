@@ -110,6 +110,7 @@ async function run() {
   const text = (selector) => page(`return document.querySelector(${JSON.stringify(selector)}).textContent;`);
   const click = (selector) => page(`document.querySelector(${JSON.stringify(selector)}).click();`);
   const until = async (code, what) => { for (let i = 0; i < 80; i++) { if (await page(`return Boolean(${code});`)) return; await wait(100); } throw new Error(`Timed out waiting for ${what}.`); };
+  const toastIs = (message) => until(`document.getElementById('toast').textContent === ${JSON.stringify(message)}`, `the message "${message}"`);
   // Claude Desktop only accepts Claude-shaped IDs, so the gateway and the export name each route by a hash of its provider and alias.
   const { desktopGatewayModelId } = require(path.join(root, "dist", "gateway.js"));
   const desktopIds = async () => new Map((await page("return window.modelBridge.getState();")).profiles.flatMap((profile) => profile.models.map((item) => [item.desktopModelId, desktopGatewayModelId(profile.id, item)])));
@@ -468,6 +469,92 @@ async function run() {
   });
   await page("document.getElementById('claude-code-path').textContent = 'Settings file: ~/.claude/settings.json.'; document.getElementById('cc-jobs').scrollIntoView({ block: 'center' });");
   await shot("claude-code-models");
+  // ---------- status line ----------
+  const { statusLineCommand } = require(path.join(root, "dist", "status-line.js"));
+  const codeSettings = () => JSON.parse(fs.readFileSync(claudeCodeSettings, "utf8"));
+  const appSettings = () => JSON.parse(fs.readFileSync(path.join(dataDir, "settings.json"), "utf8"));
+  const ourLine = (port = GATEWAY) => ({ type: "command", command: statusLineCommand(`http://127.0.0.1:${port}`) });
+  const ownLine = { type: "command", command: "~/.claude/statusline.sh", padding: 1 };
+  const lineSwitch = () => page("return document.getElementById('cc-status-line-on').checked;");
+  /** The switch is locked while a change is being saved. */
+  const untilLine = async (on, own = false) => { await until(`!document.getElementById('cc-status-line-on').disabled && document.getElementById('cc-status-line-on').checked === ${on} && document.getElementById('cc-status-line-note').textContent.includes('of your own') === ${own}`, `the status line switch to be ${on ? "on" : "off"}${own ? ", with a note about your own" : ""}`); };
+  /** Leaves the page and comes back, which reads Claude Code's settings file again. */
+  const reopenCode = async () => { await tab("models"); await tab("code"); };
+  /** Runs the command in Claude Code's settings the way Claude Code does, with the session's data on its standard input. */
+  const runStatusLine = (state) => new Promise((resolve, reject) => {
+    const gitBash = "C:\\Program Files\\Git\\bin\\bash.exe";
+    const { command } = codeSettings().statusLine;
+    const [file, args] = process.platform !== "win32" ? ["/bin/sh", ["-c", command]] : fs.existsSync(gitBash) ? [gitBash, ["-c", command]] : ["powershell.exe", ["-NoProfile", "-Command", command]];
+    const child = require("node:child_process").spawn(file, args, { windowsHide: true });
+    let printed = ""; child.stdout.setEncoding("utf8"); child.stdout.on("data", (chunk) => (printed += chunk));
+    child.on("error", reject); child.on("close", () => resolve(printed.trim()));
+    child.stdin.on("error", () => undefined); child.stdin.end(JSON.stringify(state));
+  });
+  await check("the status line is off at first, and the page shows what it looks like with your model", async () => {
+    await until("document.getElementById('cc-status-line-example')?.textContent", "the example line");
+    assert.deepEqual([await lineSwitch(), "statusLine" in codeSettings(), await text("#cc-status-line-example")], [false, false, "GLM 4.6 (Z.AI) on OpenRouter | 38% of 200K context | $0.42"]);
+    await choose("cc-main", "qwen3-coder"); await untilEnv("ANTHROPIC_DEFAULT_MODEL", "qwen3-coder");
+    await until("document.getElementById('cc-status-line-example').textContent === 'Qwen3 Coder 30B (local) on Ollama | 38% of 33K context'", "the example for the model new sessions start on");
+    await choose("cc-main", "glm-4.6"); await untilEnv("ANTHROPIC_DEFAULT_MODEL", "glm-4.6");
+  });
+  await check("switched on, the status line is written while connected, and its command prints the model, its context and the session's cost", async () => {
+    const before = codeSettings();
+    await click("#cc-status-line-on");
+    await untilLine(true);
+    assert.equal(await text("#toast"), "Added to Claude Code's settings. Open terminal sessions show it right away.");
+    assert.deepEqual([codeSettings(), appSettings().claudeCodeStatusLine], [{ ...before, statusLine: ourLine() }, true]);
+    const session = "3f0e9a52-7d1c-4c7e-9a55-0c3f2f1b7a01";
+    const state = (model) => ({ session_id: session, model: { id: `claude-code/${model}`, display_name: model }, context_window: { context_window_size: 1000000, current_usage: { input_tokens: 4000, cache_creation_input_tokens: 0, cache_read_input_tokens: 12384, output_tokens: 90 } } });
+    assert.equal(await runStatusLine(state("qwen3-coder")), "Qwen3 Coder 30B (local) on Ollama | 50% of 33K context");
+    const response = await fetch(`http://127.0.0.1:${GATEWAY}/v1/messages`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "anthropic-version": "2023-06-01", "x-model-bridge-client": "claude-code", "x-claude-code-session-id": session }, body: JSON.stringify({ model: "claude-code/codestral:22b", stream: true, max_tokens: 256, messages: [{ role: "user", content: "Say hello." }] }) });
+    assert.equal(response.status, 200); await response.text();
+    assert.match(await runStatusLine(state("codestral:22b")), /^codestral:22b on Ollama \| 16K tokens in context \| \$0\.0\d+$/);
+  });
+  // The same usual location as above, instead of this run's temporary folder.
+  await page("document.getElementById('claude-code-path').textContent = 'Settings file: ~/.claude/settings.json.'; document.getElementById('cc-status-line').scrollIntoView({ block: 'center' });");
+  await shot("claude-code-status-line");
+  await check("switched off, the status line is taken out, and one of your own is kept aside and put back", async () => {
+    await click("#cc-status-line-on"); await untilLine(false);
+    assert.equal(await text("#toast"), "Taken out of Claude Code's settings.");
+    assert.deepEqual(["statusLine" in codeSettings(), appSettings().claudeCodeStatusLine], [false, false]);
+    fs.writeFileSync(claudeCodeSettings, JSON.stringify({ ...codeSettings(), statusLine: ownLine }));
+    await reopenCode(); await untilLine(false, true);
+    await click("#cc-status-line-on"); await untilLine(true, true);
+    assert.deepEqual([codeSettings().statusLine, appSettings().ownStatusLine], [ourLine(), ownLine]);
+    await click("#cc-status-line-on"); await untilLine(false, true);
+    assert.equal(await text("#toast"), "Taken out of Claude Code's settings. Your own status line is back.");
+    assert.deepEqual([codeSettings().statusLine, "ownStatusLine" in appSettings()], [ownLine, false]);
+  });
+  await check("disconnecting puts your own status line back, and connecting puts Model Bridge's in its place again", async () => {
+    await click("#cc-status-line-on"); await untilLine(true, true);
+    await click("#disconnect-claude-code");
+    await until("document.getElementById('claude-code-state').textContent === 'Not connected'", "Claude Code to show as not connected");
+    assert.deepEqual([codeSettings(), "ownStatusLine" in appSettings(), await lineSwitch()], [{ statusLine: ownLine }, false, true]);
+    assert.match(await text("#cc-status-line-note"), /Configure CLI and IDE writes it/);
+    await click("#configure-claude-code");
+    await until("document.getElementById('claude-code-state').textContent === 'Connected'", "Claude Code to show as connected");
+    assert.deepEqual([codeSettings().statusLine, appSettings().ownStatusLine], [ourLine(), ownLine]);
+  });
+  await check("a status line you set in Claude Code later is left alone", async () => {
+    const later = { type: "command", command: "npx ccstatusline" };
+    fs.writeFileSync(claudeCodeSettings, JSON.stringify({ ...codeSettings(), statusLine: later }));
+    await reopenCode(); await untilLine(false, true);
+    await choose("cc-main", "kimi-k2"); await untilEnv("ANTHROPIC_DEFAULT_MODEL", "kimi-k2");
+    await choose("cc-main", "glm-4.6"); await untilEnv("ANTHROPIC_DEFAULT_MODEL", "glm-4.6");
+    await page("await window.modelBridge.configureClaudeCode();");
+    assert.deepEqual(codeSettings().statusLine, later);
+    await click("#disconnect-claude-code");
+    await until("document.getElementById('claude-code-state').textContent === 'Not connected'", "Claude Code to show as not connected");
+    assert.deepEqual([codeSettings(), "ownStatusLine" in appSettings()], [{ statusLine: later }, false]);
+    // Off while not connected is saved only, and the checks below start from a connected file without a status line.
+    await untilLine(true, true);
+    await click("#cc-status-line-on"); await untilLine(false, true);
+    assert.deepEqual([codeSettings(), appSettings().claudeCodeStatusLine], [{ statusLine: later }, false]);
+    fs.writeFileSync(claudeCodeSettings, "{}");
+    await click("#configure-claude-code");
+    await until("document.getElementById('claude-code-state').textContent === 'Connected'", "Claude Code to show as connected");
+    assert.equal("statusLine" in codeSettings(), false);
+  });
   await check("the Disconnect button removes those settings again", async () => {
     await click("#disconnect-claude-code");
     await until("document.getElementById('claude-code-state').textContent === 'Not connected'", "Claude Code to show as not connected");
@@ -1058,7 +1145,6 @@ async function run() {
     if (enter) await page("document.getElementById('gateway-port').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));");
     else await click("#gateway-port-save");
   };
-  const toastIs = (message) => until(`document.getElementById('toast').textContent === ${JSON.stringify(message)}`, `the message "${message}"`);
   const codeFile = () => fs.existsSync(claudeCodeSettings) ? fs.readFileSync(claudeCodeSettings, "utf8") : undefined;
   const backups = () => fs.readdirSync(path.dirname(claudeCodeSettings)).filter((name) => name.startsWith("settings.model-bridge-backup-")).length;
   const blockers = [];
@@ -1073,7 +1159,7 @@ async function run() {
     assert.deepEqual([await healthOn(GATEWAY), await text("#status-text")], [true, "Running"]);
   });
   await check("changing the port moves the gateway, Claude Code's settings and the next Claude Desktop export to it", async () => {
-    await page("await window.modelBridge.configureClaudeCode();");
+    await page("await window.modelBridge.setClaudeCodeStatusLine(true); await window.modelBridge.configureClaudeCode();");
     const before = backups();
     await tab("settings");
     await setPort(MOVED);
@@ -1083,6 +1169,7 @@ async function run() {
     assert.equal(savedSetting("gatewayPort"), MOVED);
     assert.equal(codeEnv().ANTHROPIC_BASE_URL, `http://127.0.0.1:${MOVED}`);
     assert.equal(codeEnv().ANTHROPIC_AUTH_TOKEN, token);
+    assert.deepEqual(codeSettings().statusLine, ourLine(MOVED));
     assert.equal(backups(), before, "no copy of a file that holds the gateway key");
     assert.match(await text("#status-sub"), new RegExp(`on 127\\.0\\.0\\.1:${MOVED}$`));
     assert.equal(await text("#dash-gateway-sub"), `http://127.0.0.1:${MOVED}`);
@@ -1159,7 +1246,7 @@ async function run() {
     } finally {
       if ((await appState()).port !== GATEWAY) { await tab("settings"); await setPort(GATEWAY); await wait(500); }
       if (!(await appState()).isRunning) { await click("#toggle-gateway"); await wait(500); }
-      await page("await window.modelBridge.disconnectClaudeCode();");
+      await page("await window.modelBridge.disconnectClaudeCode(); await window.modelBridge.setClaudeCodeStatusLine(false);");
     }
     assert.deepEqual([await healthOn(GATEWAY), savedSetting("gatewayPort")], [true, GATEWAY]);
   });

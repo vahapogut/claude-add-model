@@ -707,6 +707,31 @@ function renderClaudeCode() {
   $("claude-code-state").className = `tag ${connected ? "tag-green" : "tag-muted"}`;
   $("disconnect-claude-code").disabled = !connected;
   $("claude-code-path").textContent = settingsPath ? `Settings file: ${settingsPath}.` : "";
+  renderStatusLine();
+}
+/** While connected the settings file decides, since another status line can be set there from Claude Code. */
+function renderStatusLine() {
+  const { connected, statusLine, ownStatusLine, statusLineExample } = state.claudeCode;
+  const on = statusLine === true || (!connected && state.settings.claudeCodeStatusLine === true);
+  const own = "It is kept aside while this is on, and comes back when you switch this off or disconnect.";
+  $("cc-status-line-on").checked = on;
+  $("cc-status-line-example").textContent = statusLineExample || "";
+  $("cc-status-line-example").parentElement.classList.toggle("hidden", !statusLineExample);
+  $("cc-status-line-note").textContent = [
+    on && !connected ? "Configure CLI and IDE writes it to Claude Code's settings." : "",
+    ownStatusLine !== undefined ? `Claude Code's settings hold a status line of your own. ${own}` : on && state.settings.ownStatusLine !== undefined ? `Claude Code's settings held a status line of your own. ${own}` : ""
+  ].filter(Boolean).join(" ");
+}
+async function saveStatusLine() {
+  const input = $("cc-status-line-on"); const on = input.checked;
+  // A second change waits for the first, so the file ends up as the switch shows it.
+  input.disabled = true;
+  try {
+    const result = await api.setClaudeCodeStatusLine(on);
+    state.settings = result.settings;
+    notify(on ? (result.written ? "Added to Claude Code's settings. Open terminal sessions show it right away." : "Saved. Configure CLI and IDE writes it to Claude Code's settings.")
+      : result.written ? `Taken out of Claude Code's settings.${result.ownIsBack ? " Your own status line is back." : ""}` : "Saved.");
+  } finally { try { await refreshClaudeCode(); } finally { input.disabled = false; } }
 }
 const JOB_NAMES = { main: "New sessions", subagents: "Subagents", haiku: "Background tasks", sonnet: "sonnet", opus: "opus", fable: "fable" };
 /** Fills each job's list with the models clients can use, keeping a saved choice that is no longer one of them. */
@@ -736,6 +761,8 @@ async function saveJobs() {
     state.settings = result.settings;
     notify(result.written ? "Saved and written to Claude Code's settings. Claude Code uses it from its next session." : "Saved. Configure CLI and IDE writes it to Claude Code's settings.");
   } finally { renderJobs(); }
+  // The example shows the model new sessions start on.
+  await refreshClaudeCode();
 }
 async function refreshClaudeCode() {
   state.claudeCode = await api.getClaudeCodeStatus();
@@ -743,11 +770,13 @@ async function refreshClaudeCode() {
 }
 async function configureClaudeCode() {
   const result = await api.configureClaudeCode();
+  state.settings = result.settings;
   await refreshClaudeCode();
   notify(`Connected ${plural(result.models, "model")} to Claude Code CLI/IDE. Restart the CLI or IDE session to refresh its model picker.${result.backupPath ? ` Your earlier settings were copied to ${result.backupPath}.` : ""}`);
 }
 async function disconnectClaudeCode() {
   const result = await api.disconnectClaudeCode();
+  state.settings = result.settings;
   await refreshClaudeCode();
   notify(result.changed ? "Disconnected Claude Code CLI/IDE from Model Bridge. Restart the CLI or IDE session." : "Claude Code CLI/IDE was not connected to Model Bridge.");
 }
@@ -793,6 +822,7 @@ $("open-docs").addEventListener("click", () => api.openDocs());
 $("configure-claude-code").addEventListener("click", guard(configureClaudeCode));
 $("disconnect-claude-code").addEventListener("click", guard(disconnectClaudeCode));
 for (const input of [...document.querySelectorAll("[data-job]"), $("cc-all-subagents")]) input.addEventListener("change", guard(saveJobs));
+$("cc-status-line-on").addEventListener("change", guard(saveStatusLine));
 $("image-model").addEventListener("change", guard(saveImageModel));
 $("search-model").addEventListener("change", guard(saveSearchModel));
 $("gateway-port-save").addEventListener("click", guard(saveGatewayPort));

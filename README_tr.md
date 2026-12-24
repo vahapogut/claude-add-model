@@ -58,6 +58,7 @@ Aynı işi Google Antigravity için yapan [antigravity-add-model](https://github
 | **Modellerin için web araması** | Claude Code'un web araması yalnızca Anthropic'in API'sinde çalışır. **Search the web with** altında, sağlayıcısı arama yapabilen modellerinden birini seç (Responses biçimiyle OpenAI, Anthropic, Google Gemini ya da OpenRouter); Claude Code'un aramaları onunla yapılır ve bulduğu sayfalar bağlantı olarak döner. Sağlayıcısı arama yapabilen bir model kendi aramalarını yapar. Diğer modeller ezberden cevap vermek yerine arama yapılmadığını söyler. |
 | **Yeniden deneme ve yedek model** | Ağ hataları, hız sınırları ve sunucu hataları yeniden denenir. Bir model yanıt vermeye başlamadan hata vermeyi sürdürürse, sırayla en çok üç yedek model denenir. Yedekler başka sağlayıcıdan olabilir. Yeniden denemelerden sonra da hata veren bir model bir dakikalığına kenara alınır, yeniden hata verirse daha uzun süre; bu sürede yedekleri onu beklemeden yanıt verir. **Use again** süreyi erken bitirir, **Settings** içinden kapatılabilir. |
 | **Claude Code'da hangi işi hangi model yapar** | Claude Code'un yeni oturumlarda, alt ajanlarda, arka plan işlerinde ve `sonnet`, `opus` ya da `fable` istendiğinde kendi modellerinden hangisini kullanacağını seç. Hiçbir modelin karşılamadığı istekler **Requests** sayfasında **Not routed** olarak görünür. |
+| **Claude Code için durum satırı** | Terminalde Claude Code'un yazma alanının altındaki [satır](#durum-satırı), hangi modelinin yanıt verdiğini, bağlam penceresinin ne kadar dolduğunu ve oturumun senin girdiğin fiyatlarla ne kadar tuttuğunu gösterir. Yerine bir yedek model yanıt verdiyse onu ve hata veren modeli yazar. Sen açana kadar kapalıdır. |
 | **İstek ayarları** | Her sağlayıcı için ek istek başlıkları, yanıt bekleme süresi ve yeniden deneme sayısı. |
 | **Gateway portu** | Gateway, **Settings** sayfasında başka bir port seçmediğin sürece 4317 portunu dinler. Örneğin 4317'yi başka bir program kullanıyorsa portu değiştirebilirsin. Claude Code'un ayarları yeni portu hemen izler; Claude Desktop için yapılandırmayı yeniden dışa aktarıp içe aktarman gerekir. Gateway başlarken port doluysa Model Bridge bunu söyler ve boş bir port önerir. |
 | **Pano ve istekler** | İstek, token, ortanca süre ve hata toplamları ile son 300 istek: sonuç, süre, token sayıları, yeniden denemeler ve yedek model kullanımı. Yalnızca bellekte tutulur. |
@@ -90,6 +91,10 @@ Uygulama ekran görüntülerindeki veriler demodur. Bunları gerçek uygulamayı
 **Claude Code terminali ve IDE kurulumu**
 
 ![Model Bridge Claude Code sayfasında Desktop ve CLI/IDE için ayrı kurulum yönergeleri](assets/claude-code-cli.png)
+
+**Claude Code için durum satırı**
+
+![Anahtarı açık durum satırı bölümü ve OpenRouter'daki GLM 4.6 için örnek satır: 200K bağlamın %38'i dolu, maliyet $0.42](assets/claude-code-status-line.png)
 
 **Claude Desktop Code model seçicisi**
 
@@ -192,11 +197,26 @@ Yukarıdaki Claude Desktop kurulumu, Desktop içinden başlatılan Code oturumla
 
 CLI/IDE bağlantısı Claude Code'un belgelenmiş gateway entegrasyonunu kullanır, tersine mühendislik yapmaz. Bu ayar Claude Desktop'taki Code sekmesine uygulanmaz. Gateway anahtarı Claude Code'un `settings.json` dosyasına düz metin olarak yazılır; dosyayı gizli tut. Yönetilen model izin listesi veya yerleşik seçenekleri değiştiren bir `modelPicker` ayarı CLI/IDE seçicisindeki modelleri etkileyebilir.
 
+#### Durum satırı
+
+Aynı sayfada **Show Model Bridge's status line in Claude Code** anahtarını açarsan terminalde yazma alanının altında şöyle bir satır görünür:
+
+```text
+GLM 4.6 on Z.ai | 38% of 200K context | $0.42
+```
+
+Satırda sırayla oturumun modeli ve sağlayıcısı, son isteğin modelin **Context window** değerinin ne kadarını doldurduğu ve oturumun girdiğin fiyatlarla tahmini maliyeti yazar. Bağlam penceresi bilinmeyen bir modelde kullanılan token sayısı görünür, hiç fiyat yoksa maliyet yazılmaz. Tutarın başındaki `at least`, bazı isteklerin fiyatı girilmemiş bir modele gittiğini söyler.
+
+Claude Code bağlıyken anahtar ayar dosyasını hemen değiştirir ve açık terminal oturumları satırı o anda gösterir. Bağlı değilken **Configure CLI and IDE** yazar. Dosyada zaten kendi durum satırın varsa kenarda tutulur; bunu kapattığında ya da **Disconnect** dediğinde geri gelir.
+
+Gateway kapalıyken satırda `Model Bridge does not answer. Is its gateway running?` yazar. Hiç satır görünmüyorsa klasöre henüz güven onayı vermemiş olabilirsin, Claude Code ayarlarında `disableAllHooks` açık olabilir ya da projenin kendi durum satırı olabilir. Linux'ta satır için `curl` gerekir.
+
 ## Güvenmeden önce bilmen gerekenler
 
 - **Claude abonelik modellerin aynı listede görünmez.** Üçüncü taraf modunda Claude Desktop yalnızca gateway'deki modellerle çalışır. Geri dönmek için Claude Desktop'ın giriş ekranında Claude.ai ile oturum açmayı seç.
 - **Claude Desktop içe aktarması gerçek bir Windows kurulumunda doğrulandı.** Dışa aktarılan yapılandırma başarıyla içe aktarıldı ve DeepSeek V4.1 Flash Code sekmesinin model seçicisinde göründü.
 - **Claude Code CLI, Windows'ta v2.1.216 ile test edildi.** Gateway modeli `/model` listesinde göründü ve terminal isteğine başarıyla yanıt verdi. IDE uzantısı ayrıca test edilmedi.
+- **Durum satırı, Windows'ta Claude Code v2.1.345 ile denendi.** Terminal oturumunda, gateway üzerinden sahte bir sağlayıcıyla: model, bağlam ve maliyet ilk yanıttan sonra göründü, yedek modelin adı yazıldı, anahtarı kapatıp açmak açık oturuma yansıdı.
 - **macOS ve Linux paketleri CI'da oluşturuluyor; ancak Claude Desktop ve Claude Code oturumları bu işletim sistemlerinde henüz elle doğrulanmadı.**
 - **Bakiye kontrolü her sağlayıcının belgelerine göre yazıldı ve yalnızca sahte sağlayıcılarla test edildi.** SiliconFlow sunulmuyor, çünkü bakiyeyi bildiren adresini 2026-08-14'te kapattı.
 - **Claude Desktop'ın yanıt verebilmesi için gateway çalışıyor olmalıdır.** Her gün kullanıyorsan **Start the gateway when Model Bridge opens** ve **Keep running in the tray** seçeneklerini aç.
@@ -220,6 +240,8 @@ Hazır ayar bir başlangıç noktasıdır, izin listesi değildir. Dört biçimd
 ## Güvenlik
 
 - Gateway yalnızca `127.0.0.1` adresinde, **Settings** sayfasında değiştirmediğin sürece 4317 portunda dinler ve bilgisayarında üretilen anahtarı taşımayan istekleri reddeder.
+- Durum satırının adresi bunun dışındadır ve anahtarsız yanıt verir, çünkü bilgisayarın diğer kullanıcıları Claude Code'un çalıştırdığı komuttaki bir anahtarı okuyabilirdi. Bilgisayarındaki bir program bu adresten yalnızca verdiği kimlikte bir modelin olup olmadığını, o modelin adını, sağlayıcısını ve bağlam penceresini, kimliğini bildiği bir oturumun da maliyetini öğrenebilir. Adres hiçbir şeyi değiştirmez ve gönderileni saklamaz.
+- Kullanım toplamları uygulamanın veri klasöründeki `usage.json` dosyasında şifrelenmeden saklanır. Dosyada son 200 Claude Code oturumunun kimliği ve maliyeti de bulunur; istemler ve yanıtlar bulunmaz. **Usage** sayfasındaki **Clear history** dosyayı boşaltır.
 - Sağlayıcı API anahtarları ve gateway anahtarı, Electron `safeStorage` ile işletim sisteminin güvenli anahtarlığında şifrelenir. Linux'ta GNOME Keyring, KWallet veya uyumlu bir Secret Service gerekir; güvensiz yedek depolama reddedilir. Sağlayıcı anahtarları yalnızca tanımlı sağlayıcıya gönderilir: modelleri kullanıldığında ve **Check balance** düğmesine bastığında. Kayıtlı anahtarlar pencereye aktarılmaz.
 - Uzak sağlayıcılar HTTPS kullanmalıdır. Düz HTTP yalnızca Ollama gibi bilgisayarındaki sunucular için kabul edilir.
 - Ek istek başlıkları şifrelenmeden kaydedilir. Anahtarları API anahtarı alanında tut.
@@ -232,8 +254,8 @@ Hazır ayar bir başlangıç noktasıdır, izin listesi değildir. Dört biçimd
 | Komut | Ne yapar |
 |---|---|
 | `npm run dev` | Derler ve uygulamayı açar. |
-| `npm run smoke` | Sahte sağlayıcılara karşı 17 gateway kontrolü çalıştırır: yönlendirme, çeviri, akış, yeniden deneme, yedek model ve hatalar. |
-| `npm run e2e` | Gerçek uygulamayı geçici bir veri klasörüyle açar, pencere üzerinden 19 kontrol çalıştırır ve `assets/` klasöründeki ekran görüntülerini yeniden üretir. Kayıtlı sağlayıcıların ve anahtarların okunmaz. |
+| `npm run smoke` | Gateway kontrollerini sahte sağlayıcılara karşı çalıştırır: yönlendirme, çeviri, akış, yeniden deneme, yedek model, hatalar ve diğerleri. |
+| `npm run e2e` | Gerçek uygulamayı geçici bir veri klasörüyle açar, kontrollerini pencere üzerinden çalıştırır ve `assets/` klasöründeki ekran görüntülerini yeniden üretir. Kayıtlı sağlayıcıların ve anahtarların okunmaz. |
 | `npm run icon` | `build/icon.png` dosyasını yeniden üretir. |
 
 ```

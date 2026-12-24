@@ -4,11 +4,14 @@ import { chmod, mkdir, readFile, readdir, rename, unlink, writeFile } from "node
 import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import type { ClaudeCodeModels } from "./config";
+import { isModelBridgeStatusLine, statusLineCommand } from "./status-line";
 
 export interface ClaudeCodeTarget { settingsPath: string; baseUrl: string; }
 /** `aliases` are the values Model Bridge may have written for a job; a job's variable with any other value is the user's own. */
 interface ModelChoices { models?: ClaudeCodeModels; aliases?: readonly string[]; }
 type Settings = Record<string, unknown>;
+/** `statusLine`: Model Bridge's status line is in the file. `ownStatusLine`: another one is. */
+export interface ClaudeCodeStatus { connected: boolean; statusLine?: true; ownStatusLine?: unknown; }
 
 const MARKER = /^\s*x-model-bridge-client\s*:/i;
 const COPY_NAME = /^settings\.model-bridge-backup-\d{8}-\d{6}-\d{3}\.json$/;
@@ -51,9 +54,12 @@ export function parseClaudeCodeModels(value: unknown, aliases?: readonly string[
   return models;
 }
 
-export async function claudeCodeStatus(target: ClaudeCodeTarget): Promise<{ connected: boolean }> {
-  try { return { connected: isConnected((await readSettings(target.settingsPath))?.settings, target.baseUrl) }; }
-  catch { return { connected: false }; }
+export async function claudeCodeStatus(target: ClaudeCodeTarget): Promise<ClaudeCodeStatus> {
+  try {
+    const settings = (await readSettings(target.settingsPath))?.settings;
+    const statusLine = settings?.statusLine;
+    return { connected: isConnected(settings, target.baseUrl), ...(isModelBridgeStatusLine(statusLine) ? { statusLine: true } : statusLine !== undefined ? { ownStatusLine: statusLine } : {}) };
+  } catch { return { connected: false }; }
 }
 
 /** Reads the gateway address, whether the token is `token`, and the model for each job. */
@@ -81,12 +87,14 @@ export async function readClaudeCodeConnection(target: Pick<ClaudeCodeTarget, "s
 /**
  * Points Claude Code at the gateway and at the models chosen for its jobs. `backupPath` is the copy of the file as it was before Model Bridge changed it.
  * `previousBaseUrl` is the gateway's address before its port changed: a file that points there is Model Bridge's too.
+ * `statusLine` puts Model Bridge's status line in place of any other. Without it, one that is already Model Bridge's gets the current address and any other stays.
  */
-export async function connectClaudeCode(target: ClaudeCodeTarget & ModelChoices & { token: string; previousBaseUrl?: string }): Promise<{ backupPath?: string }> {
+export async function connectClaudeCode(target: ClaudeCodeTarget & ModelChoices & { token: string; previousBaseUrl?: string; statusLine?: boolean }): Promise<{ backupPath?: string }> {
   const current = await readSettings(target.settingsPath);
   const settings = current?.settings ?? {};
   const env = envOf(settings);
-  const next = { ...settings, env: withJobs({
+  const base = target.statusLine || isModelBridgeStatusLine(settings.statusLine) ? withStatusLine(settings, target.baseUrl) : settings;
+  const next = { ...base, env: withJobs({
     ...env,
     ANTHROPIC_BASE_URL: target.baseUrl,
     ANTHROPIC_AUTH_TOKEN: target.token,
@@ -100,8 +108,8 @@ export async function connectClaudeCode(target: ClaudeCodeTarget & ModelChoices 
   return backupPath ? { backupPath } : {};
 }
 
-/** Removes what `connectClaudeCode` added and leaves every other setting alone. */
-export async function disconnectClaudeCode(target: ClaudeCodeTarget & Pick<ModelChoices, "aliases">): Promise<{ changed: boolean }> {
+/** Removes what `connectClaudeCode` added and leaves every other setting alone. `ownStatusLine` is put back in place of Model Bridge's status line. */
+export async function disconnectClaudeCode(target: ClaudeCodeTarget & Pick<ModelChoices, "aliases"> & { ownStatusLine?: unknown }): Promise<{ changed: boolean }> {
   const current = await readSettings(target.settingsPath);
   if (!current || !isConnected(current.settings, target.baseUrl)) return { changed: false };
   const env = withJobs(envOf(current.settings), {}, target.aliases ?? []);
@@ -110,10 +118,29 @@ export async function disconnectClaudeCode(target: ClaudeCodeTarget & Pick<Model
   delete env.CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY;
   const headers = headerLines(env.ANTHROPIC_CUSTOM_HEADERS).join("\n");
   if (headers) env.ANTHROPIC_CUSTOM_HEADERS = headers; else delete env.ANTHROPIC_CUSTOM_HEADERS;
-  const next = { ...current.settings };
+  const next = { ...withoutStatusLine(current.settings, target.ownStatusLine) };
   if (Object.keys(env).length) next.env = env; else delete next.env;
   await writeSettings(target.settingsPath, next);
   return { changed: true };
+}
+
+/** Puts Model Bridge's status line in the settings file, or takes it out and puts the user's own back. Another status line is never taken out. */
+export async function writeStatusLine(target: ClaudeCodeTarget, on: boolean, ownStatusLine?: unknown): Promise<void> {
+  const settings = (await readSettings(target.settingsPath))?.settings ?? {};
+  const next = on ? withStatusLine(settings, target.baseUrl) : withoutStatusLine(settings, ownStatusLine);
+  if (next !== settings) await writeSettings(target.settingsPath, next);
+}
+
+/** Settings the user added to Model Bridge's own status line, such as its padding, stay. */
+function withStatusLine(settings: Settings, baseUrl: string): Settings {
+  const current = isModelBridgeStatusLine(settings.statusLine) ? settings.statusLine as Settings : {};
+  return { ...settings, statusLine: { ...current, type: "command", command: statusLineCommand(baseUrl) } };
+}
+
+function withoutStatusLine(settings: Settings, ownStatusLine: unknown): Settings {
+  if (!isModelBridgeStatusLine(settings.statusLine)) return settings;
+  const { statusLine: _, ...rest } = settings;
+  return ownStatusLine === undefined ? rest : { ...settings, statusLine: ownStatusLine };
 }
 
 /** Sets each chosen job's variable. A job that is not chosen loses its variable only when the value is Model Bridge's. */
