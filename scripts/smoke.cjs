@@ -1,7 +1,7 @@
 // Smoke check: runs the built gateway against fake providers on loopback, with the request inspector off and on,
 // the Claude Code settings writer, its status line and the usage history against a temporary folder,
 // the setup check, the provider list file, the update check against a fake release server,
-// and the provider balance check against fake providers.
+// and the provider balance check and model lists against fake providers.
 // Usage: npm run smoke
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -2292,6 +2292,49 @@ const lastSeen = () => seen[seen.length - 1];
   });
   bankServer.closeAllConnections();
   bankServer.close();
+
+  // ---------- a provider's model list ----------
+  const { discoverProviderModels } = require(path.join(__dirname, "..", "dist", "gateway.js"));
+  const listing = { body: {} };
+  const listServer = http.createServer((req, res) => { res.writeHead(200, { "content-type": "application/json" }); res.end(typeof listing.body === "string" ? listing.body : JSON.stringify(listing.body)); });
+  await new Promise((resolve) => listServer.listen(0, "127.0.0.1", resolve));
+  const modelsIn = (body, apiFormat = "openai") => { listing.body = body; return discoverProviderModels({ apiFormat, auth: "none", upstreamBaseUrl: `http://127.0.0.1:${listServer.address().port}/v1` }); };
+  const sizeOf = async (entry) => (await modelsIn({ data: [{ id: "m", ...entry }] }))[0].contextWindow;
+  await check("model list: a model's context window is read under each name the providers use", async () => {
+    const cases = [
+      ["OpenRouter, Moonshot, xAI", { context_length: 1048576 }, 1048576], ["Groq, DeepSeek", { context_window: 131072 }, 131072], ["Novita AI", { context_size: 262144 }, 262144],
+      ["Mistral", { max_context_length: 32768 }, 32768], ["vLLM", { max_model_len: 40960 }, 40960], ["Anthropic, LiteLLM", { max_input_tokens: 200000, max_tokens: 64000 }, 200000],
+      ["OpenCode", { limit: { context: 200000, output: 32000 } }, 200000], ["llama.cpp, not the size the model was trained with", { meta: { n_ctx: 16384, n_ctx_train: 131072 } }, 16384],
+      ["OpenAI, Ollama", { object: "model", owned_by: "library" }, undefined]
+    ];
+    for (const [provider, entry, size] of cases) assert.equal(await sizeOf(entry), size, provider);
+    assert.deepEqual(await modelsIn({ models: [{ name: "models/gemini-3-pro", inputTokenLimit: 1048576 }] }, "google"), [{ id: "gemini-3-pro", contextWindow: 1048576 }]);
+  });
+  await check("model list: of several sizes for one model the smallest counts, since a prompt has to fit in all of them", async () => {
+    assert.equal(await sizeOf({ context_length: 1024000, top_provider: { context_length: 262144 } }), 262144);
+    assert.equal(await sizeOf({ limit: { context: 400000, input: 272000, output: 128000 } }), 272000);
+  });
+  await check("model list: where several providers serve a model, the largest size counts that more than half of them take", async () => {
+    const served = (...sizes) => sizeOf({ providers: sizes.map((size, at) => ({ provider: `p${at}`, ...(size ? { context_length: size } : {}) })) });
+    assert.equal(await served(262144, 65536, 262144), 262144);
+    assert.equal(await served(163840, 131072), 131072);
+    assert.equal(await served(undefined, 131072), 131072);
+    assert.equal(await served(undefined), undefined);
+  });
+  await check("model list: a size the app does not accept is left out, so the model can still be added", async () => {
+    for (const size of [0, 512, 20_000_000, 4096.5, -1, "131072", null]) assert.equal(await sizeOf({ context_length: size }), undefined, String(size));
+    assert.equal(await sizeOf({ context_length: 0, top_provider: { context_length: 128000 } }), 128000);
+  });
+  await check("model list: a list that is an array itself, as Together AI's, is read, sorted and without repeats", async () => {
+    assert.deepEqual(await modelsIn([{ id: "b", context_length: 131072 }, { id: "a" }, { id: "b" }]), [{ id: "a" }, { id: "b", contextWindow: 131072 }]);
+    await assert.rejects(modelsIn([]), /No model IDs were found/);
+  });
+  await check("model list: a provider that is not running, or answers with a web page, is said so in words", async () => {
+    await assert.rejects(discoverProviderModels({ apiFormat: "openai", auth: "none", upstreamBaseUrl: "http://127.0.0.1:9/v1" }), { message: "The provider could not be reached." });
+    await assert.rejects(modelsIn("<!DOCTYPE html><title>Welcome</title>"), { message: "No model IDs were found. You can still enter model IDs manually." });
+  });
+  listServer.closeAllConnections();
+  listServer.close();
 
   releases.closeAllConnections();
   releases.close();

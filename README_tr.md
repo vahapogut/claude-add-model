@@ -51,7 +51,7 @@ Aynı işi Google Antigravity için yapan [antigravity-add-model](https://github
 | | |
 |---|---|
 | **Tek gateway, bütün sağlayıcılar** | Tek bir gateway etkin olan bütün sağlayıcılara hizmet eder. Ollama, OpenRouter, Gemini ve diğerlerinin modelleri Claude Desktop ve Claude Code'da listelenebilir. |
-| **Model yönetimi** | Modelleri elle ekle ya da sağlayıcının listesini çekip istediklerini işaretle. Ara, düzenle, çoğalt, tek bir modeli ya da bütün sağlayıcıyı aç kapat, seçicide görünecek adı belirle. |
+| **Model yönetimi** | Modelleri elle ekle ya da sağlayıcının listesini çekip istediklerini işaretle. Listede varsa her modelin [bağlam penceresi](#bağlam-pencereleri) kendiliğinden dolar. Ara, düzenle, çoğalt, tek bir modeli ya da bütün sağlayıcıyı aç kapat, seçicide görünecek adı belirle. |
 | **Bağlantı testi** | **Test** düğmesi modele kısa bir istek gönderir ve yanıtı ya da sağlayıcının hatasını gösterir. |
 | **Model başına sınırlar** | Hangi Claude modeli gibi davranacağı, en yüksek efor düzeyi ve 1M bağlam seçeneğinin sunulup sunulmayacağı. Çıktı token sınırı ve bağlam penceresi, her isteği daha küçük bir modelin kabul ettiği boyutta tutar. Claude Code'a da her modelin [bağlam penceresi](#bağlam-pencereleri) bildirilir, böylece uzun bir sohbeti zamanında özetler. |
 | **Görsel okuyamayan modeller için görseller** | Görsel okuyamayan bir modelde **Reads images** seçeneğini kapat ve **Describe images with** altında modellerinden birini seç. Ona gönderilen her görseli seçtiğin model anlatır ve anlatım görselin yerine gider. Model seçilmezse sağlayıcı hata vermesin diye görselin çıkarıldığını söyleyen bir not gider. |
@@ -82,7 +82,7 @@ Uygulama ekran görüntülerindeki veriler demodur. Bunları gerçek uygulamayı
 
 | Sağlayıcıdan model ekleme | Model düzenleme |
 |---|---|
-| ![İki modelin seçili olduğu sağlayıcı model listesi](assets/discover-models.png) | ![Takma ad, davranış, efor düzeyi ve yedek modellerle model penceresi](assets/model-editor.png) |
+| ![Her modelin bağlam penceresini gösteren, iki modelin seçili olduğu sağlayıcı model listesi](assets/discover-models.png) | ![Takma ad, davranış, efor düzeyi ve yedek modellerle model penceresi](assets/model-editor.png) |
 
 | İstekler | Claude Desktop kurulumu |
 |---|---|
@@ -152,7 +152,7 @@ Paketleri hedef işletim sisteminde oluştur:
 
 1. **Providers** sayfasını aç ve **Add provider** düğmesini seç. Bir hazır ayar seç ya da **Custom endpoint** olarak bırak.
 2. API biçimini ve URL'yi kontrol et, ardından sağlayıcının API anahtarını yapıştır.
-3. **Save and fetch models** düğmesini seç. İstediğin modelleri işaretle, ardından **Add selected** düğmesini seç. Bir modeli elle eklemek için **Models** sayfasındaki **Add model** düğmesini seç.
+3. **Save and fetch models** düğmesini seç. İstediğin modelleri işaretle, ardından **Add selected** düğmesini seç. Modelin yanında görünen bağlam penceresi onunla birlikte kaydedilir. Bir modeli elle eklemek için **Models** sayfasındaki **Add model** düğmesini seç.
 4. Sağlayıcının yanıt verdiğini görmek için **Models** sayfasında bir modelde **Test** düğmesini seç.
 5. **Start gateway** düğmesini seç.
 
@@ -207,7 +207,9 @@ Claude Code uzun bir sohbeti, modele sığmaz hale gelmeden önce özetler. Tan�
 
 Model Bridge, her model için girdiğin **Context window** değerini Claude Code'un ayar dosyasına, Claude Code'un kendi [`/autocompact`](https://code.claude.com/docs/en/model-config#set-the-auto-compact-window) komutunun tek bir modelin boyutunu tuttuğu yere yazar. Claude Code böylece pencere dolmadan yaklaşık 33.000 token önce özetler ve `/context` modelin gerçek boyutunu gösterir. Claude Code bağlıyken bir modelde yaptığın değişiklik hemen yazılır ve sonradan açtığın oturumlar onu kullanır.
 
-**Claude Code** sayfası modellerini Claude Code'un kullandığı boyuta göre listeler. **No context window set** altındaki bir modeli seçip bağlam penceresini sağlayıcının yazdığı gibi gir. Claude Code 100.000 token'dan küçük bir boyut kabul etmez; böyle bir modelde Model Bridge istemin çok uzun olduğunu bildirince özetler. `claude-sonnet-5-5` gibi adından tanıdığı Claude modellerinde kendi boyutunu kullanır. Dosyada senin belirlediğin bir boyut varsa olduğu gibi kalır. **Disconnect**, Model Bridge'in yazdığı boyutları siler ve seninkileri bırakır.
+**Claude Code** sayfası modellerini Claude Code'un kullandığı boyuta göre listeler. **No context window set** altındaki modellerin boyutunu **Fill in from providers** ile doldur ya da bir modeli seçip bağlam penceresini sağlayıcının yazdığı gibi kendin gir. Claude Code 100.000 token'dan küçük bir boyut kabul etmez; böyle bir modelde Model Bridge istemin çok uzun olduğunu bildirince özetler. `claude-sonnet-5-5` gibi adından tanıdığı Claude modellerinde kendi boyutunu kullanır. Dosyada senin belirlediğin bir boyut varsa olduğu gibi kalır. **Disconnect**, Model Bridge'in yazdığı boyutları siler ve seninkileri bırakır.
+
+**Fill in from providers**, eksik boyutları sağlayıcılarının model listelerinde arar ve senin girdiğin boyutu değiştirmez. Listeden eklediğin bir modelin boyutu eklerken dolar. OpenRouter, Hugging Face, Google Gemini, Anthropic, Groq, Mistral, DeepSeek, Moonshot (Kimi), xAI, SambaNova, Novita AI, OpenCode, Together AI, vLLM ve llama.cpp bu boyutu listelerinde verir. OpenAI ve Ollama vermez, onların modellerinde boyutu kendin gir. Liste bir model için birden çok boyut veriyorsa en küçüğü kullanılır. Hugging Face, modeli sunan her sağlayıcı için ayrı bir boyut verir; bunların yarısından fazlasının kabul ettiği en büyük boyut kullanılır.
 
 #### Durum satırı
 
@@ -231,6 +233,7 @@ Gateway kapalıyken satırda `Model Bridge does not answer. Is its gateway runni
 - **Bağlam pencereleri, Windows'ta Claude Code v2.1.345 ile denendi**, gateway üzerinden sahte bir sağlayıcıyla. 128.000 token'lık bir modelde sohbet yaklaşık 94.000 token'da özetlendi ve hiçbir istek reddedilmedi; ayar yokken önce bir istek reddedildi. Terminal oturumlarında `/context` her modelin kendi penceresini gösterdi ve tanınmayan model uyarısı çıkmadı.
 - **Durum satırı, Windows'ta Claude Code v2.1.345 ile denendi.** Terminal oturumunda, gateway üzerinden sahte bir sağlayıcıyla: model, bağlam ve maliyet ilk yanıttan sonra göründü, yedek modelin adı yazıldı, anahtarı kapatıp açmak açık oturuma yansıdı.
 - **macOS ve Linux paketleri CI'da oluşturuluyor; ancak Claude Desktop ve Claude Code oturumları bu işletim sistemlerinde henüz elle doğrulanmadı.**
+- **Model listelerinden okunan bağlam pencereleri OpenRouter, Hugging Face, Novita AI, SambaNova ve OpenCode'un herkese açık listeleriyle denendi.** Diğer listeler anahtar ister; onlar sağlayıcının belgelerine ya da kaynak koduna göre yazıldı ve yalnızca sahte listelerle test edildi.
 - **Bakiye kontrolü her sağlayıcının belgelerine göre yazıldı ve yalnızca sahte sağlayıcılarla test edildi.** SiliconFlow sunulmuyor, çünkü bakiyeyi bildiren adresini 2026-08-14'te kapattı.
 - **Claude Desktop'ın yanıt verebilmesi için gateway çalışıyor olmalıdır.** Her gün kullanıyorsan **Start the gateway when Model Bridge opens** ve **Keep running in the tray** seçeneklerini aç.
 - **Bir model, sağlayıcısının sunduğu kadar yeteneklidir.** Bir modeli listelemek ona araç kullanımı, görüntü girdisi, akıl yürütme ya da uzun bağlam penceresi kazandırmaz.
@@ -255,7 +258,7 @@ Hazır ayar bir başlangıç noktasıdır, izin listesi değildir. Dört biçimd
 - Gateway yalnızca `127.0.0.1` adresinde, **Settings** sayfasında değiştirmediğin sürece 4317 portunda dinler ve bilgisayarında üretilen anahtarı taşımayan istekleri reddeder.
 - Durum satırının adresi bunun dışındadır ve anahtarsız yanıt verir, çünkü bilgisayarın diğer kullanıcıları Claude Code'un çalıştırdığı komuttaki bir anahtarı okuyabilirdi. Bilgisayarındaki bir program bu adresten yalnızca verdiği kimlikte bir modelin olup olmadığını, o modelin adını, sağlayıcısını ve bağlam penceresini, kimliğini bildiği bir oturumun da maliyetini öğrenebilir. Adres hiçbir şeyi değiştirmez ve gönderileni saklamaz.
 - Kullanım toplamları uygulamanın veri klasöründeki `usage.json` dosyasında şifrelenmeden saklanır. Dosyada son 200 Claude Code oturumunun kimliği ve maliyeti de bulunur; istemler ve yanıtlar bulunmaz. **Usage** sayfasındaki **Clear history** dosyayı boşaltır.
-- Sağlayıcı API anahtarları ve gateway anahtarı, Electron `safeStorage` ile işletim sisteminin güvenli anahtarlığında şifrelenir. Linux'ta GNOME Keyring, KWallet veya uyumlu bir Secret Service gerekir; güvensiz yedek depolama reddedilir. Sağlayıcı anahtarları yalnızca tanımlı sağlayıcıya gönderilir: modelleri kullanıldığında ve **Check balance** düğmesine bastığında. Kayıtlı anahtarlar pencereye aktarılmaz.
+- Sağlayıcı API anahtarları ve gateway anahtarı, Electron `safeStorage` ile işletim sisteminin güvenli anahtarlığında şifrelenir. Linux'ta GNOME Keyring, KWallet veya uyumlu bir Secret Service gerekir; güvensiz yedek depolama reddedilir. Sağlayıcı anahtarları yalnızca tanımlı sağlayıcıya gönderilir: modelleri kullanıldığında, model listesini çektiğinde ya da bağlam pencerelerini listeden doldurduğunda ve **Check balance** düğmesine bastığında. Kayıtlı anahtarlar pencereye aktarılmaz.
 - Uzak sağlayıcılar HTTPS kullanmalıdır. Düz HTTP yalnızca Ollama gibi bilgisayarındaki sunucular için kabul edilir.
 - Ek istek başlıkları şifrelenmeden kaydedilir. Anahtarları API anahtarı alanında tut.
 - Dışa aktarılan dosya gateway anahtarını içerir. Gizli tut.

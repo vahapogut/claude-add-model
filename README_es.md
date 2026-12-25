@@ -34,7 +34,7 @@ Este proyecto es independiente, no está afiliado a Anthropic ni cuenta con su r
 | Función | Descripción |
 |---|---|
 | Una puerta de enlace local | Conecta todos los proveedores y modelos habilitados. |
-| Gestión de modelos | Añade modelos manualmente o descúbrelos; busca, edita, duplica y activa o desactiva modelos y proveedores. |
+| Gestión de modelos | Añade modelos manualmente o descúbrelos; busca, edita, duplica y activa o desactiva modelos y proveedores. La ventana de contexto se rellena sola cuando la lista del proveedor la indica; en los modelos que ya tienes la rellena **Fill in from providers**, en la página **Claude Code**. |
 | Prueba de conexión | Envía una solicitud breve y muestra la respuesta o el error del proveedor. |
 | Opciones por modelo | Configura el alias, el comportamiento de Claude, el esfuerzo máximo y la opción de contexto de 1 M. Un límite de tokens de salida y una ventana de contexto mantienen cada solicitud dentro de lo que acepta un modelo más pequeño. Claude Code también recibe la ventana de contexto de cada modelo, a partir de 100 000 tokens, para resumir a tiempo una conversación larga. |
 | Imágenes para modelos que no las leen | Desactiva **Reads images** en un modelo que no lee imágenes y elige uno de tus modelos en **Describe images with**. Ese modelo describe cada imagen que se le envía, y la descripción ocupa su lugar. Sin un modelo elegido, una nota indica que la imagen se omitió, en lugar de un error del proveedor. |
@@ -117,7 +117,7 @@ npm run dev
 - El gateway solo escucha en `127.0.0.1`, en el puerto 4317 salvo que lo cambies en **Settings**, y exige el token local.
 - La dirección de la línea de estado responde sin ese token, porque otros usuarios del equipo podrían leerlo en el comando que ejecuta Claude Code. Solo da el nombre, el proveedor y la ventana de contexto de un modelo, y el coste de una sesión a quien conoce su ID.
 - Las claves de proveedores y del gateway se cifran con el almacén seguro del sistema mediante Electron `safeStorage`. En Linux se necesita GNOME Keyring, KWallet o un Secret Service compatible; el almacenamiento de respaldo no seguro se rechaza.
-- La clave de un proveedor solo se envía a ese proveedor: cuando se usan sus modelos y cuando pulsas **Check balance**.
+- La clave de un proveedor solo se envía a ese proveedor: cuando se usan sus modelos, cuando obtienes su lista de modelos o rellenas desde ella las ventanas de contexto, y cuando pulsas **Check balance**.
 - Los proveedores remotos deben usar HTTPS; HTTP solo se acepta para servicios locales como Ollama.
 - El archivo exportado incluye el token del gateway. No lo compartas públicamente.
 

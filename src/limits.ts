@@ -1,6 +1,6 @@
 // A model's output-token limit and context window, applied to a request before it goes to the provider.
-// Claude Desktop and Claude Code size their requests for the Claude model a route behaves like and cannot be
-// told a smaller window for one model, so the gateway keeps the request within what the model takes.
+// Claude Desktop and Claude Code size their requests for the Claude model a route behaves like. Only Claude Code can be
+// told a smaller window, and only from 100,000 tokens up, so the gateway keeps the request within what the model takes.
 import type { ModelRoute } from "./config";
 import { asObj, estimateInputTokens, num, type Obj } from "./translate";
 

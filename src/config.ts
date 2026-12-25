@@ -4,6 +4,10 @@ export const APP_VERSION: string = (require("../package.json") as { version: str
 // Older Claude Code builds only accept discovered model IDs that begin with "claude" or "anthropic".
 export const CLAUDE_CODE_MODEL_PREFIX = "claude-code/";
 
+/** The sizes a model's context window can be set to, in tokens. */
+export const CONTEXT_WINDOW_MIN = 1024;
+export const CONTEXT_WINDOW_MAX = 10_000_000;
+
 export type ApiFormat = "anthropic" | "openai" | "responses" | "google";
 export type UpstreamAuth = "bearer" | "x-api-key" | "google-api-key" | "none";
 export type EffortLevel = "low" | "medium" | "high" | "xhigh" | "max";

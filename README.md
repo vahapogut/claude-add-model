@@ -51,7 +51,7 @@ It is the sister project of [antigravity-add-model](https://github.com/vahapogut
 | | |
 |---|---|
 | **One gateway, every provider** | A single gateway serves all enabled providers. Models from Ollama, OpenRouter, Gemini, and the rest can appear in both Claude Desktop and Claude Code. |
-| **Model management** | Add models by hand, or fetch the provider's list and tick the ones you want. Search, edit, duplicate, switch a model or a whole provider on and off, and set the name shown in the picker. |
+| **Model management** | Add models by hand, or fetch the provider's list and tick the ones you want. Each one's [context window](#context-windows) is filled in when the list gives it. Search, edit, duplicate, switch a model or a whole provider on and off, and set the name shown in the picker. |
 | **Connection test** | **Test** sends one short request to the model and shows the answer or the provider's error. |
 | **Per-model limits** | The Claude model it behaves like, the highest effort level, and whether a 1M-context variant is offered. An output token limit and a context window keep each request within what a smaller model accepts, and Claude Code is [told the context window](#context-windows), so it summarizes a long conversation in time. |
 | **Images for models that cannot read them** | Switch off **Reads images** for a model that cannot read images, and choose one of your models under **Describe images with**. Each image sent to it is then described by that model, and the description goes in its place. With no model chosen, a note says the image was left out, so the provider does not answer with an error. |
@@ -82,7 +82,7 @@ The app screenshots show demo data and are produced by `npm run e2e`, which driv
 
 | Add models from a provider | Edit a model |
 |---|---|
-| ![A provider's model list with two models selected](assets/discover-models.png) | ![Model window with alias, behavior, effort level, fallback models, and prices](assets/model-editor.png) |
+| ![A provider's model list with each model's context window, two models selected](assets/discover-models.png) | ![Model window with alias, behavior, effort level, fallback models, and prices](assets/model-editor.png) |
 
 | Requests | Claude Desktop setup |
 |---|---|
@@ -122,7 +122,7 @@ The app screenshots show demo data and are produced by `npm run e2e`, which driv
 
 **Each model's context window in Claude Code**
 
-![Context windows section: three models whose size is in Claude Code's settings, five with no context window set, and one under 100,000 tokens](assets/claude-code-context-windows.png)
+![Context windows section: three models whose size is in Claude Code's settings, five with no context window set beside a button that fills them in from the providers, and one under 100,000 tokens](assets/claude-code-context-windows.png)
 
 **Status line for Claude Code**
 
@@ -182,7 +182,7 @@ The [CI workflow](https://github.com/vahapogut/claude-add-model/actions/workflow
 
 1. Open **Providers** and select **Add provider**. Pick a preset, or keep **Custom endpoint**.
 2. Check the API format and URL, then paste the provider's API key.
-3. Select **Save and fetch models**. Tick the models you want, then select **Add selected**. To add a model by hand, select **Add model** on the **Models** page.
+3. Select **Save and fetch models**. Tick the models you want, then select **Add selected**. The context window shown beside a model is saved with it. To add a model by hand, select **Add model** on the **Models** page.
 4. On the **Models** page, select **Test** on a model to confirm that the provider answers.
 5. Select **Start gateway**.
 
@@ -192,7 +192,7 @@ To keep a copy of your providers and models, or to move them to another computer
 
 To see an estimated cost on the **Usage** page, open a model with **Edit** and enter its input and output prices in USD per million tokens, as your provider lists them. The cached input price is optional; without it, cached input is counted at the input price. Model Bridge has no built-in price list.
 
-Claude Desktop and Claude Code size their requests for the Claude model a route behaves like. For a model that accepts less, open it with **Edit** and enter its **Output token limit** and **Context window**, in tokens, as your provider lists them. A request that asks for more output is lowered to the limit, and to the room the prompt leaves in the window. A prompt that leaves no room for an answer is not sent: the gateway answers with the Anthropic API's "prompt is too long" error, which Claude Code responds to by compacting the conversation. If the model has fallback models, they are tried first. The size of a prompt is estimated from its length, not counted by the provider. Claude Code is also [told the window of each model](#context-windows), from 100,000 tokens up; Claude Desktop cannot be told. A window too small for the client's own instructions and tool list cannot be used.
+Claude Desktop and Claude Code size their requests for the Claude model a route behaves like. For a model that accepts less, open it with **Edit** and enter its **Output token limit** and **Context window**, in tokens, as your provider lists them. The context window can also be [filled in from the provider's list](#context-windows). A request that asks for more output is lowered to the limit, and to the room the prompt leaves in the window. A prompt that leaves no room for an answer is not sent: the gateway answers with the Anthropic API's "prompt is too long" error, which Claude Code responds to by compacting the conversation. If the model has fallback models, they are tried first. The size of a prompt is estimated from its length, not counted by the provider. Claude Code is also [told the window of each model](#context-windows), from 100,000 tokens up; Claude Desktop cannot be told. A window too small for the client's own instructions and tool list cannot be used.
 
 ### 2. Connect Claude Desktop
 
@@ -263,10 +263,12 @@ The **Claude Code** page lists your models by the size Claude Code goes by:
 |---|---|
 | In Claude Code's settings | The model's context window is written. A model with a 1M-context variant and no window of its own counts as 1 million tokens. |
 | Not in Claude Code's settings yet | **Configure CLI and IDE** writes it. |
-| No context window set | Claude Code assumes 1 million tokens. Select the model to enter its context window, as your provider lists it. |
+| No context window set | Claude Code assumes 1 million tokens. Select **Fill in from providers**, or select the model to enter its context window as your provider lists it. |
 | Under 100,000 tokens | Claude Code takes no size this small. It summarizes when Model Bridge answers that the prompt is too long. |
 | Size set by you | Claude Code's settings hold a size of your own for the model, or one for all models that is not larger, and Model Bridge leaves it. |
 | Left to Claude Code | A Claude model that Claude Code knows by name, such as `claude-sonnet-5-5`, and has a size of its own for. |
+
+**Fill in from providers** looks up the missing sizes in your providers' model lists and leaves a size you entered as it is. A model you add from a list gets its size right away. OpenRouter, Hugging Face, Google Gemini, Anthropic, Groq, Mistral, DeepSeek, Moonshot (Kimi), xAI, SambaNova, Novita AI, OpenCode, Together AI, vLLM, and llama.cpp give it in their lists. OpenAI and Ollama do not, so enter it yourself for their models. If a list gives several sizes for one model, the smallest is used. Hugging Face gives one for each provider that serves a model, and the largest size that more than half of them accept is used.
 
 **Disconnect** removes the sizes Model Bridge wrote and keeps yours.
 
@@ -374,6 +376,7 @@ A problem has a button that opens the page where it is fixed, or starts the gate
 - **The context windows were checked with v2.1.345 on Windows** through the gateway against a simulated provider. A conversation with a 128,000-token model was summarized at about 94,000 tokens and no request was refused; without the setting, one was refused first. In terminal sessions, `/context` showed each model's own window and the warning about an unknown model was gone.
 - **The status line was checked with v2.1.345 on Windows**, in a terminal session through the gateway against a simulated provider: the model, its context, and the cost showed after the first answer, a fallback was named, and switching the line off and on showed in the open session.
 - **macOS and Linux packages build in CI, but their Claude Desktop and Claude Code sessions have not yet been manually verified on those operating systems.**
+- **Context windows from model lists were checked against the public lists of OpenRouter, Hugging Face, Novita AI, SambaNova, and OpenCode.** The other lists need a key, so those follow the provider's documentation or source code and were tested with simulated lists only.
 - **The balance check follows each provider's documentation and was tested against simulated providers only.** SiliconFlow is not offered, because it retired the endpoint that reported its balance on 2026-08-14.
 - **The gateway must be running** for Claude Desktop to answer. Turn on **Start the gateway when Model Bridge opens** and **Keep running in the tray** if you use it daily.
 - **A model is only as capable as its provider.** Listing a model does not give it tool use, image input, reasoning, or a long context window. If it accepts fewer output tokens or a shorter prompt than the Claude model it behaves like, set its output token limit and context window. For a model that cannot read images, see [Images for models that cannot read them](#images-for-models-that-cannot-read-them).
@@ -398,7 +401,7 @@ A preset is a starting point, not an allowlist. Any server that speaks one of th
 
 - The gateway listens on `127.0.0.1` only, on port 4317 unless you change it in **Settings**, and rejects requests without the key generated on your computer.
 - The status line's address is an exception and answers without the key, because other users of the computer could read a key in the command Claude Code runs. A program on your computer can learn from it whether you have a model with a given ID, that model's name, provider, and context window, and what a session has cost if it knows the session's ID. The address changes nothing and keeps nothing it is sent.
-- Provider API keys and the gateway key are encrypted at rest with the operating system's secure keychain through Electron `safeStorage`. On Linux, a GNOME Keyring, KWallet, or compatible Secret Service must be available; insecure fallback storage is rejected. Provider keys are sent only to their configured provider: when its models are used, and when you press **Check balance**. The window never receives saved keys.
+- Provider API keys and the gateway key are encrypted at rest with the operating system's secure keychain through Electron `safeStorage`. On Linux, a GNOME Keyring, KWallet, or compatible Secret Service must be available; insecure fallback storage is rejected. Provider keys are sent only to their configured provider: when its models are used, when you fetch its model list or fill in context windows from it, and when you press **Check balance**. The window never receives saved keys.
 - Remote providers must use HTTPS. Plain HTTP is accepted only for servers on your computer, such as Ollama.
 - Extra request headers are saved unencrypted, so keep keys in the API key field.
 - The exported Claude Desktop configuration file contains the gateway key. Keep it private.

@@ -56,6 +56,13 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // ---------- fake model servers ----------
 const received = [];
+/** Requests for a provider's model list. */
+const listRequests = [];
+/** Part of OpenRouter's list: a model's name, its context window, and the smaller one of the provider that serves most of its requests, if it differs. */
+const openRouterList = [
+  ["deepseek/deepseek-v4.1-flash", 1048576], ["google/gemma-4-31b-it", 262144], ["meta-llama/llama-3.3-70b-instruct", 131072], ["minimax/minimax-m3", 1048576, 524288],
+  ["moonshotai/kimi-k2", 262144], ["openai/gpt-oss-120b", 131072], ["qwen/qwen3.8-27b", 1024000, 262144], ["z-ai/glm-4.6", 202752], ["z-ai/glm-5.3", 1048576]
+];
 const fake = http.createServer((req, res) => {
   let raw = "";
   req.on("data", (chunk) => (raw += chunk));
@@ -68,6 +75,10 @@ const fake = http.createServer((req, res) => {
     if (req.url === "/api/v1/credits") { balanceRequests.push({ method: req.method, url: req.url, authorization: req.headers.authorization }); return json(403, { error: { code: 403, message: "Management key required" } }); }
     if (req.url === "/api/v1/key") { balanceRequests.push({ method: req.method, url: req.url, authorization: req.headers.authorization }); return json(200, { data: { label: "sk-or-v1-dem...key", limit: null, limit_remaining: null, usage: 25.5 } }); }
     if (req.method === "POST") received.push(body);
+    if (req.method === "GET") listRequests.push({ url: req.url, authorization: req.headers.authorization });
+    if (req.url === "/openrouter/v1/models") return json(200, { data: openRouterList.map(([id, size, served = size]) => ({ id, context_length: size, top_provider: { context_length: served } })) });
+    // Like a server that is not running: the connection closes without an answer.
+    if (req.url === "/lm/v1/models") return req.socket.destroy();
     if (req.method === "GET") return json(200, { data: ["qwen3-coder:30b", "deepseek-r1:32b", "llava:13b", "gemma3:27b", "codestral:22b", "llama3.3:70b", "mistral-small3.2:24b", "phi4:14b"].map((id) => ({ id })) });
     await wait(180 + Math.floor(Math.random() * 520));
     if (body.model === "phi4-mini") return json(404, { error: { message: "model 'phi4-mini' not found, try pulling it first" } });
@@ -234,11 +245,36 @@ async function run() {
     assert.equal(await count(".pick-row.added"), 3);
     await page("for (const row of document.querySelectorAll('.pick-row')) if (['gemma3:27b', 'codestral:22b'].includes(row.querySelector('span').textContent)) row.querySelector('input').click();");
     assert.equal(await text("#m-pick-count"), "8 of 8 models · 2 selected");
-    await shot("discover-models");
+    assert.equal(await text("#m-result"), "Select models below, then choose Add selected.", "Ollama's list gives no sizes, so none are promised");
     await click("#m-pick-add");
     await until("document.getElementById('model-modal').classList.contains('hidden')", "the model window to close");
     assert.equal(await count(".mm-row"), 11);
     assert.deepEqual((await listedAliases(token)).filter((alias) => /gemma|codestral/.test(alias)).sort(), ["codestral:22b", "gemma3:27b"]);
+  });
+  /** OpenRouter's requests go to the fake server while `work` runs. Afterwards its address and models are put back, also when a check failed. */
+  const withOpenRouterHere = async (view, work) => {
+    const before = (await page("return window.modelBridge.getState();")).profiles.find((profile) => profile.label === "OpenRouter");
+    const save = async (changes) => {
+      await page(`await window.modelBridge.saveProfile(${JSON.stringify({ ...before, providerPreset: before.providerId, ...changes })});`);
+      await page("location.reload();"); await wait(900); await tab(view);
+    };
+    await save({ upstreamBaseUrl: `http://127.0.0.1:${UP}/openrouter/v1` });
+    try { await work(); } finally { await save({}); }
+  };
+  await check("the provider's list shows each model's context window, and a model added from it is saved with it", async () => {
+    await withOpenRouterHere("models", async () => {
+      await page(`${group("OpenRouter")}.querySelector('[data-action=discover]').click();`);
+      await until(`document.querySelectorAll('.pick-row').length === ${openRouterList.length}`, "OpenRouter's model list");
+      const rows = Object.fromEntries(await page("return [...document.querySelectorAll('.pick-row')].map((row) => [row.querySelector('span').textContent, row.querySelector('small')?.textContent]);"));
+      assert.deepEqual([rows["openai/gpt-oss-120b"], rows["qwen/qwen3.8-27b"], rows["z-ai/glm-4.6"]], ["131,072-token window", "262,144-token window", "already added"]);
+      assert.equal(await text("#m-result"), "Select models below, then choose Add selected. The context window shown is saved with the model.");
+      await page("for (const row of document.querySelectorAll('.pick-row')) if (['minimax/minimax-m3', 'openai/gpt-oss-120b'].includes(row.querySelector('span').textContent)) row.querySelector('input').click();");
+      await shot("discover-models");
+      await click("#m-pick-add");
+      await until("document.getElementById('model-modal').classList.contains('hidden')", "the model window to close");
+      const { models } = (await page("return window.modelBridge.getState();")).profiles.find((profile) => profile.label === "OpenRouter");
+      assert.deepEqual(models.slice(2).map((item) => [item.desktopModelId, item.contextWindow]), [["minimax-m3", 524288], ["gpt-oss-120b", 131072]]);
+    });
   });
   await check("a disabled provider can be switched on without restarting the gateway", async () => {
     await page(`${group("Anthropic API")}.querySelector('[data-action=toggle-group]').click();`);
@@ -493,8 +529,8 @@ async function run() {
     throw new Error(`Timed out waiting for ${alias} to have the sizes ${sizes} in Claude Code's settings; it has ${sizesOf(alias)}.`);
   };
   /** What the page says about each model, by the state its row stands for. */
-  const windowRows = () => page("return Object.fromEntries([...document.querySelectorAll('#cc-windows-rows .sc-row')].map((row) => [row.dataset.state, [...row.querySelectorAll('.tag, .btn')].map((item) => item.textContent)]));");
-  const untilListed = (state, label) => until(`[...document.querySelectorAll('#cc-windows-rows [data-state=${state}] :is(.tag, .btn)')].some((item) => item.textContent === ${JSON.stringify(label)})`, `"${label}" to be listed as ${state}`);
+  const windowRows = () => page("return Object.fromEntries([...document.querySelectorAll('#cc-windows-rows .sc-row')].map((row) => [row.dataset.state, [...row.querySelectorAll('.window-list > *')].map((item) => item.textContent)]));");
+  const untilListed = (state, label) => until(`[...document.querySelectorAll('#cc-windows-rows [data-state=${state}] .window-list > *')].some((item) => item.textContent === ${JSON.stringify(label)})`, `"${label}" to be listed as ${state}`);
   /** Leaves the page and comes back, which reads Claude Code's settings file again. */
   const reopenCode = async () => { await tab("models"); await tab("code"); };
   const setWindow = async (alias, size) => {
@@ -510,7 +546,7 @@ async function run() {
     assert.deepEqual(unknown.sort(), ["codestral:22b", "deepseek-r1", "devstral", "gemma3:27b", "kimi-k2", "phi-mini"]);
   });
   await check("a model without a context window opens from the page, and the one it is given is written right away", async () => {
-    await page("[...document.querySelectorAll('#cc-windows-rows [data-state=unknown] .btn')].find((item) => item.textContent === 'devstral').click();");
+    await page("[...document.querySelectorAll('#cc-windows-rows [data-state=unknown] .window-list .btn')].find((item) => item.textContent === 'devstral').click();");
     assert.deepEqual(await page("return [document.getElementById('m-alias').value, document.activeElement.id];"), ["devstral", "m-context"]);
     await page("document.getElementById('m-context').value = '262144';"); await click("#m-save");
     await untilSizes("devstral", 262144, 262144);
@@ -518,6 +554,32 @@ async function run() {
     assert.equal(appSettings().claudeCodeWindows.devstral, 262144);
   });
   await codeShot("claude-code-context-windows", "cc-windows");
+  const fillIn = "document.querySelector('#cc-windows-rows [data-action=fill-windows]')";
+  await check("missing context windows are filled in from the providers' lists, and one that is set stays", async () => {
+    await withOpenRouterHere("code", async () => {
+      const before = listRequests.length;
+      assert.deepEqual(await page(`${fillIn}.click(); return [${fillIn}.textContent, ${fillIn}.disabled];`), ["Fetching…", true]);
+      await toastIs("Filled in the context window of 1 model. The providers' lists give no size for 4 models.");
+      assert.deepEqual([sizesOf("kimi-k2"), sizesOf("glm-4.6")], [[262144, 262144], [200000, 200000]]);
+      const { written, unknown } = await windowRows();
+      assert.deepEqual([written.includes("kimi-k2 262,144"), unknown.sort()], [true, ["codestral:22b", "deepseek-r1", "gemma3:27b", "phi-mini"]]);
+      assert.deepEqual(await page(`return [${fillIn}.textContent, ${fillIn}.disabled];`), ["Fill in from providers", false]);
+      // Only the providers of the models without a size are asked, each once and with its own key.
+      assert.deepEqual(listRequests.slice(before).map(({ url, authorization }) => `${url} ${authorization}`).sort(), ["/openrouter/v1/models Bearer demo-key-not-real", "/v1/models undefined"]);
+    });
+  });
+  await check("a provider whose list cannot be fetched is named with the reason, and the others are still used", async () => {
+    await setWindow("devstral", "");
+    try {
+      await withOpenRouterHere("code", async () => {
+        await page(`${fillIn}.click();`);
+        await toastIs("Filled in the context window of 1 model. The providers' lists give no size for 4 models. LM Studio: The provider could not be reached.");
+        assert.equal(await page("return document.getElementById('toast').classList.contains('error');"), true);
+        assert.deepEqual([sizesOf("kimi-k2"), sizesOf("devstral")], [[262144, 262144], [null, null]]);
+      });
+    } finally { await setWindow("devstral", 262144); }
+    await untilSizes("devstral", 262144, 262144);
+  });
   await check("a size you set in Claude Code stays when the model's context window changes", async () => {
     const theirs = codeSettings(); theirs.modelSettings["claude-code/devstral"].autoCompactWindow = 150000;
     fs.writeFileSync(claudeCodeSettings, JSON.stringify(theirs));

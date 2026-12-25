@@ -28,9 +28,10 @@ const testResults = new Map(); // alias -> { ok, text }
 const testing = new Set(); // aliases with a test in flight
 const balances = new Map(); // provider id -> { checking } | { result } | { error }, from the last balance check
 const picked = new Set(); // provider model IDs ticked in the fetch list
-let fetched = []; // [{ id, added }] from the last fetch
+let fetched = []; // [{ id, contextWindow, added }] from the last fetch
 let query = "";
 let usageRange = "month";
+let fillingWindows = false; // the providers' lists are being fetched for missing context windows
 let editingProviderId = null;
 let editingModel = null; // { profileId, alias } while an existing model is open
 let inspected = null; // { detail, part } while a request's contents are open
@@ -642,15 +643,17 @@ async function saveModel() {
   $("m-alias").value = model.desktopModelId; $("m-provider").disabled = true; $("m-fetch").classList.add("hidden"); $("m-picker").classList.add("hidden"); $("model-modal-title").textContent = "Edit model";
   return { profile, alias: model.desktopModelId, created: !previous, name: model.displayName || model.desktopModelId };
 }
+/** The models a provider lists, asked with its saved key. */
+const modelsListedBy = (profile) => api.discoverModels({ apiFormat: profile.apiFormat, auth: profile.auth, upstreamBaseUrl: profile.upstreamBaseUrl, secret: "", profileId: profile.id });
 async function fetchProviderModels() {
   const profile = profileById($("m-provider").value); if (!profile) return;
   const trigger = $("m-fetch"); trigger.disabled = true; trigger.textContent = "Fetching…"; setModelResult(null);
   try {
-    const ids = await api.discoverModels({ apiFormat: profile.apiFormat, auth: profile.auth, upstreamBaseUrl: profile.upstreamBaseUrl, secret: "", profileId: profile.id });
+    const models = await modelsListedBy(profile);
     const existing = new Set(profile.models.map((model) => model.upstreamModelId));
-    fetched = ids.map((id) => ({ id, added: existing.has(id) })); picked.clear();
+    fetched = models.map((model) => ({ ...model, added: existing.has(model.id) })); picked.clear();
     $("m-pick-search").value = ""; $("m-picker").classList.remove("hidden"); renderPicker();
-    setModelResult(fetched.some((item) => !item.added) ? { ok: true, text: "Select models below, then choose Add selected." } : { ok: true, text: fetched.length ? "Every model the provider lists is already added." : "The provider returned no models." });
+    setModelResult(fetched.some((item) => !item.added) ? { ok: true, text: `Select models below, then choose Add selected.${fetched.some((item) => !item.added && item.contextWindow) ? " The context window shown is saved with the model." : ""}` } : { ok: true, text: fetched.length ? "Every model the provider lists is already added." : "The provider returned no models." });
   } catch (error) { $("m-picker").classList.add("hidden"); setModelResult({ ok: false, text: error.message || "The provider's model list could not be fetched." }); }
   finally { trigger.disabled = false; trigger.textContent = "Fetch provider models"; }
 }
@@ -659,7 +662,7 @@ function renderPicker() {
   const visible = visiblePicks();
   $("m-pick-list").replaceChildren(...visible.map((item) => h("label", { class: `pick-row${item.added ? " added" : ""}` },
     h("input", { type: "checkbox", checked: item.added || picked.has(item.id), disabled: item.added, onchange: (event) => { if (event.target.checked) picked.add(item.id); else picked.delete(item.id); renderPickerCount(); } }),
-    h("span", { text: item.id }), item.added ? h("small", { text: "already added" }) : null)));
+    h("span", { text: item.id }), item.added ? h("small", { text: "already added" }) : item.contextWindow ? h("small", { text: `${formatNumber(item.contextWindow)}-token window` }) : null)));
   renderPickerCount();
 }
 function renderPickerCount() {
@@ -668,7 +671,7 @@ function renderPickerCount() {
 }
 async function addPicked() {
   const profile = profileById($("m-provider").value); const room = MAX_MODELS - profile.models.length; const ids = [...picked].slice(0, room); const aliases = [];
-  const models = ids.map((id) => { const alias = uniqueAlias(aliasFrom(id), aliases); aliases.push(alias); return { desktopModelId: alias, upstreamModelId: id, behavesAs: DEFAULT_BEHAVIOR, enabled: true }; });
+  const models = ids.map((id) => { const alias = uniqueAlias(aliasFrom(id), aliases); aliases.push(alias); const contextWindow = fetched.find((item) => item.id === id)?.contextWindow; return { desktopModelId: alias, upstreamModelId: id, behavesAs: DEFAULT_BEHAVIOR, enabled: true, ...(contextWindow ? { contextWindow } : {}) }; });
   await saveProfileWith(profile, { models: [...profile.models, ...models] });
   hideModals(); setTab("models");
   notify(`${ids.length < picked.size ? `Added ${ids.length} of ${picked.size}: a provider holds at most ${MAX_MODELS} models.` : `Added ${plural(ids.length, "model")} to ${profile.label}.`} Export again for Claude Desktop unless gateway discovery is on; restart Desktop or its Code session to refresh.`);
@@ -715,7 +718,7 @@ function renderClaudeCode() {
 const WINDOW_STATES = [
   ["written", "ok", "In Claude Code's settings", ""],
   ["ready", "info", "Not in Claude Code's settings yet", "Configure CLI and IDE writes them."],
-  ["unknown", "warn", "No context window set", "Claude Code assumes 1 million tokens for these. Choose one to set its context window."],
+  ["unknown", "warn", "No context window set", "Claude Code assumes 1 million tokens for these. Fill them in from the providers' model lists, or choose one to enter it yourself."],
   ["small", "info", "Under 100,000 tokens", "Claude Code takes no size this small. It summarizes when Model Bridge answers that the prompt is too long."],
   ["own", "info", "Size set by you", "Claude Code's settings hold a size of your own for these, so Model Bridge leaves it."],
   ["known", "info", "Left to Claude Code", "Claude Code knows these Claude models by name and has a size of its own for them."]
@@ -726,7 +729,32 @@ function renderWindows() {
   $("cc-windows-rows").replaceChildren(...WINDOW_STATES.filter(([name]) => windows.some((item) => item.state === name)).map(([name, level, title, detail]) => h("div", { class: "sc-row", dataset: { state: name } },
     h("span", { class: `sc-icon ${level}`, text: CHECK_ICONS[level] }),
     h("div", {}, h("div", { class: "sc-title", text: title }), detail ? h("div", { class: "sc-detail", text: detail }) : null,
-      h("div", { class: "window-list" }, windows.filter((item) => item.state === name).map(({ alias, size }) => name === "unknown" ? button(alias, () => openWindowField(alias), { small: true }) : tag(size ? `${alias} ${formatNumber(size)}` : alias, level === "ok" ? "green" : "muted")))))));
+      h("div", { class: "window-list" }, windows.filter((item) => item.state === name).map(({ alias, size }) => name === "unknown" ? button(alias, () => openWindowField(alias), { small: true }) : tag(size ? `${alias} ${formatNumber(size)}` : alias, level === "ok" ? "green" : "muted")))),
+    name === "unknown" ? button(fillingWindows ? "Fetching…" : "Fill in from providers", guard(fillWindows), { small: true, action: "fill-windows", disabled: fillingWindows }) : null)));
+}
+/** Gives the models without a context window the one in their provider's list. A provider whose list cannot be fetched does not hold up the others. */
+async function fillWindows() {
+  const missing = new Set(state.claudeCode.windows.filter((item) => item.state === "unknown").map((item) => item.alias));
+  const providers = [...new Set(listedModels().filter(({ model }) => missing.has(model.desktopModelId)).map(({ profile }) => profile))];
+  const problems = []; let filled = 0; let notListed = 0;
+  fillingWindows = true; renderWindows();
+  await Promise.all(providers.map(async (provider) => {
+    try {
+      const sizes = new Map((await modelsListedBy(provider)).map((model) => [model.id, model.contextWindow]));
+      // Read again, since the provider can be changed while its list is fetched. A size entered meanwhile stays.
+      const profile = profileById(provider.id); if (!profile) return;
+      const empty = profile.models.filter((model) => missing.has(model.desktopModelId) && !model.contextWindow);
+      const found = empty.filter((model) => sizes.get(model.upstreamModelId));
+      if (found.length) await saveProfileWith(profile, { models: profile.models.map((model) => found.includes(model) ? { ...model, contextWindow: sizes.get(model.upstreamModelId) } : model) });
+      filled += found.length; notListed += empty.length - found.length;
+    } catch (error) { problems.push(`${provider.label}: ${error.message}`); }
+  }));
+  fillingWindows = false; await refreshClaudeCode();
+  const message = [
+    filled ? `Filled in the context window of ${plural(filled, "model")}.` : "",
+    notListed ? `The providers' lists give no size for ${plural(notListed, "model")}.` : "", ...problems
+  ].filter(Boolean).join(" ");
+  if (message) notify(message, problems.length > 0);
 }
 function openWindowField(alias) {
   const listed = listedModels().find(({ model }) => model.desktopModelId === alias);

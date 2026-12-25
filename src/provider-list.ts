@@ -2,6 +2,7 @@
 // written without keys, read back, and merged into the saved list.
 // Nothing here uses Electron, so the smoke script can load it.
 import { isIP } from "node:net";
+import { CONTEXT_WINDOW_MAX, CONTEXT_WINDOW_MIN } from "./config";
 import type { ApiFormat, EffortLevel, ModelRoute, ProviderProfile, UpstreamAuth } from "./config";
 
 export const PROVIDER_LIST_FORMAT = "model-bridge-providers";
@@ -143,7 +144,7 @@ export function parseModels(value: unknown): ModelRoute[] {
     const cachedInputPrice = parsePrice(item.cachedInputPrice, "Cached input price");
     // The lower bounds refuse "8" or "32" typed for 8K or 32K, which would cut every answer short.
     const maxOutputTokens = parseInteger(item.maxOutputTokens, 256, 1_000_000, "Output token limit");
-    const contextWindow = parseInteger(item.contextWindow, 1024, 10_000_000, "Context window");
+    const contextWindow = parseInteger(item.contextWindow, CONTEXT_WINDOW_MIN, CONTEXT_WINDOW_MAX, "Context window");
     const fallbacks = Array.isArray(item.fallbacks) ? [...new Set(item.fallbacks.filter((alias): alias is string => typeof alias === "string").map((alias) => alias.trim()).filter((alias) => alias && alias !== desktopModelId))].slice(0, 3) : [];
     return {
       desktopModelId, upstreamModelId, behavesAs, enabled: item.enabled !== false,

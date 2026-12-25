@@ -11,6 +11,8 @@ import { Trace, type RequestDetail, type TryTrace } from "./inspector";
 import { DESCRIBE_MAX_TOKENS, DESCRIBE_PROMPT, DescriptionCache, LEFT_OUT, describedText, hasImages, imageKey, leftOutText, replaceImages } from "./images";
 import { NOT_SEARCHED, isSearchRequest, notSearchedText, searchBody, searchContent, searchKind, searchQuery, searchSources, withSearch, type SearchKind } from "./web-search";
 import type { Cooldowns } from "./cooldown";
+import { readModelList, type ListedModel } from "./model-list";
+import { unreachable } from "./balance";
 import { STATUS_LINE_PATH, statusLineText } from "./status-line";
 
 const MAX_BODY_BYTES = 64 * 1024 * 1024;
@@ -52,20 +54,20 @@ interface ImageContext { all: Candidate[]; options: GatewayOptions; descriptions
 interface Prepared { body: Obj; described: number; leftOut: number; }
 interface SearchContext { all: Candidate[]; options: GatewayOptions; incoming: IncomingHttpHeaders; signal: AbortSignal; client: Client; }
 
-export async function discoverProviderModels(options: DiscoveryOptions): Promise<string[]> {
+export async function discoverProviderModels(options: DiscoveryOptions): Promise<ListedModel[]> {
   const target = discoveryEndpoint(options);
   const headers = new Headers({ accept: "application/json" });
   if (options.auth === "bearer" && options.secret) headers.set("authorization", `Bearer ${options.secret}`);
   if (options.auth === "x-api-key" && options.secret) headers.set("x-api-key", options.secret);
   if (options.auth === "google-api-key" && options.secret) headers.set("x-goog-api-key", options.secret);
   if (options.apiFormat === "anthropic") headers.set("anthropic-version", "2023-06-01");
-  const response = await fetch(target, { headers, redirect: "error", signal: AbortSignal.timeout(20_000) });
+  const signal = AbortSignal.timeout(20_000);
+  const response = await fetch(target, { headers, redirect: "error", signal }).catch((error: unknown) => { throw unreachable(error); });
   if (!response.ok) throw new Error(`The provider model list returned HTTP ${response.status}. Check the API URL, credentials, and model-list access.`);
-  const root = asObj(await response.json());
-  const list = Array.isArray(root.data) ? root.data : Array.isArray(root.models) ? root.models : [];
-  const ids = list.map((item) => { const entry = asObj(item); return str(entry.id) || str(entry.name).replace(/^models\//, ""); }).filter(Boolean);
-  if (!ids.length) throw new Error("No model IDs were found. You can still enter model IDs manually.");
-  return [...new Set(ids)].sort((a, b) => a.localeCompare(b));
+  // An answer that is not JSON, such as a web page, lists no models.
+  const models = readModelList(await response.json().catch((error: unknown) => { if (signal.aborted) throw unreachable(error); }));
+  if (!models.length) throw new Error("No model IDs were found. You can still enter model IDs manually.");
+  return models;
 }
 
 /** Sends one tiny request through the same translation path the gateway uses. */

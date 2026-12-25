@@ -115,7 +115,8 @@ function refused(status: number): Error {
   return new Error(status === 401 || status === 403 ? `The provider refused the API key (HTTP ${status}).` : `The provider's balance check answered HTTP ${status}.`);
 }
 
-function unreachable(error: unknown): Error {
+/** Why a provider gave no answer at all, in words. */
+export function unreachable(error: unknown): Error {
   return new Error(error instanceof Error && error.name === "TimeoutError" ? "The provider did not answer in time." : "The provider could not be reached.");
 }
 
