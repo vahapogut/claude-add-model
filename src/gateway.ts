@@ -3,7 +3,7 @@ import { isIP } from "node:net";
 import { createServer, type IncomingHttpHeaders, type IncomingMessage, type ServerResponse } from "node:http";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { APP_VERSION, DEFAULT_MAX_RETRIES, DEFAULT_TIMEOUT_SEC, type ApiFormat, type ModelRoute, type ProviderProfile, type RequestLogEntry, type ResolvedProfile } from "./config";
+import { APP_VERSION, CLAUDE_CODE_MODEL_PREFIX, DEFAULT_MAX_RETRIES, DEFAULT_TIMEOUT_SEC, type ApiFormat, type ModelRoute, type ProviderProfile, type RequestLogEntry, type ResolvedProfile } from "./config";
 import { StreamAdapter, UpstreamStreamError, anthroError, array, asObj, emitCompleteAsStream, estimateInputTokens, isObj, normalizeProviderResponse, str, toProviderRequest, wantsThinking, type Obj } from "./translate";
 import { requestCost, type SessionUsage } from "./usage";
 import { applyLimits } from "./limits";
@@ -20,8 +20,6 @@ const MAX_FALLBACKS = 3;
 const RETRYABLE = new Set([408, 429, 500, 502, 503, 504, 529]);
 const BLOCKED_HEADERS = new Set(["host", "content-length", "content-type", "connection", "transfer-encoding", "accept-encoding"]);
 const CONTEXT_OVERFLOW = /context (?:length|window)|maximum context|too many tokens|prompt is too long|input is too long|exceeds? the (?:model'?s? )?(?:maximum|max)/i;
-// Older Claude Code builds only accept discovered model IDs that begin with "claude" or "anthropic".
-const CLAUDE_CODE_MODEL_PREFIX = "claude-code/";
 const LEGACY_CLAUDE_CODE_MODEL_PREFIX = "model-bridge/claude-code/";
 const SESSION_ID = /^[\w-]{1,100}$/;
 

@@ -65,7 +65,8 @@ export function exampleStatusLine(candidate: Candidate): string {
 }
 
 function nameOf({ route }: Candidate): string { return clean(route.displayName || route.desktopModelId); }
-function windowOf({ route }: Candidate): number | undefined { return route.contextWindow ?? (route.supports1m ? 1_000_000 : undefined); }
+/** The model's context window in tokens, when it is known. */
+export function windowOf({ route }: Candidate): number | undefined { return route.contextWindow ?? (route.supports1m ? 1_000_000 : undefined); }
 
 /** Tokens of the latest request. Claude Code gives none before the first answer and after /compact. */
 function usedTokens(context: Obj): number {

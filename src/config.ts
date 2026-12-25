@@ -1,6 +1,9 @@
 // Read from package.json (shipped next to dist/) so the version has a single source and cannot drift.
 export const APP_VERSION: string = (require("../package.json") as { version: string }).version;
 
+// Older Claude Code builds only accept discovered model IDs that begin with "claude" or "anthropic".
+export const CLAUDE_CODE_MODEL_PREFIX = "claude-code/";
+
 export type ApiFormat = "anthropic" | "openai" | "responses" | "google";
 export type UpstreamAuth = "bearer" | "x-api-key" | "google-api-key" | "none";
 export type EffortLevel = "low" | "medium" | "high" | "xhigh" | "max";
@@ -114,6 +117,8 @@ export interface AppSettings {
   claudeCodeStatusLine: boolean;
   /** The user's own `statusLine` that Model Bridge's took the place of in Claude Code's settings. Put back when Model Bridge's is taken out. */
   ownStatusLine?: unknown;
+  /** The context window Model Bridge wrote to Claude Code's settings for each model ID, to tell it from a size the user set there. */
+  claudeCodeWindows?: Record<string, number>;
   /** Alias of the model that describes images for models that cannot read them. */
   imageModel?: string;
   /** Alias of the model that runs the web searches Claude Code asks for. */

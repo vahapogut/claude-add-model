@@ -3,15 +3,25 @@
 import { chmod, mkdir, readFile, readdir, rename, unlink, writeFile } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
-import type { ClaudeCodeModels } from "./config";
+import { CLAUDE_CODE_MODEL_PREFIX, type ClaudeCodeModels } from "./config";
 import { isModelBridgeStatusLine, statusLineCommand } from "./status-line";
 
 export interface ClaudeCodeTarget { settingsPath: string; baseUrl: string; }
 /** `aliases` are the values Model Bridge may have written for a job; a job's variable with any other value is the user's own. */
 interface ModelChoices { models?: ClaudeCodeModels; aliases?: readonly string[]; }
 type Settings = Record<string, unknown>;
-/** `statusLine`: Model Bridge's status line is in the file. `ownStatusLine`: another one is. */
-export interface ClaudeCodeStatus { connected: boolean; statusLine?: true; ownStatusLine?: unknown; }
+/** `statusLine`: Model Bridge's status line is in the file. `ownStatusLine`: another one is. `windows`: one for each model asked about. */
+export interface ClaudeCodeStatus { connected: boolean; statusLine?: true; ownStatusLine?: unknown; windows?: WindowStatus[]; }
+/** A model clients can use, with its context window in tokens when it is known. */
+export interface ModelWindow { alias: string; window?: number; }
+/** The size Model Bridge wrote for each model ID. Any other size under the same ID is one the user set. */
+export type WrittenWindows = Record<string, number>;
+/**
+ * The size Claude Code shortens a model's conversations by. `written`: the model's window, from Model Bridge. `ready`: the same, once it is written.
+ * `own`: one the user set, for this model or for all. In the other states Model Bridge writes none: the window is not set (`unknown`)
+ * or too small for Claude Code (`small`), or Claude Code knows the model and has a better size itself (`known`).
+ */
+export interface WindowStatus { alias: string; state: "written" | "ready" | "own" | "unknown" | "small" | "known"; size?: number; }
 
 const MARKER = /^\s*x-model-bridge-client\s*:/i;
 const COPY_NAME = /^settings\.model-bridge-backup-\d{8}-\d{6}-\d{3}\.json$/;
@@ -29,6 +39,11 @@ export type ClaudeCodeJob = keyof typeof JOB_VARIABLES;
 type Job = ClaudeCodeJob;
 export const CLAUDE_CODE_JOBS = Object.keys(JOB_VARIABLES) as Job[];
 const JOBS = CLAUDE_CODE_JOBS;
+/** Claude Code ignores a smaller size for one model. It still shortens the conversation when the gateway answers that the prompt is too long. */
+const SMALLEST_SIZE = 100_000;
+/** Claude Code knows a Claude model by the family and version in its name, and shortens its conversations here or sooner to keep long sessions cheaper. */
+const CLAUDE_MODEL = /claude-(?:(?:opus|sonnet|haiku|fable|mythos)-\d|\d+(?:[-.]\d+)?-(?:opus|sonnet|haiku))/i;
+const CLAUDE_SIZE = 400_000;
 
 /** What Claude Code's settings file holds, for the setup check. The token itself is never returned. */
 export type ClaudeCodeConnection =
@@ -54,11 +69,22 @@ export function parseClaudeCodeModels(value: unknown, aliases?: readonly string[
   return models;
 }
 
-export async function claudeCodeStatus(target: ClaudeCodeTarget): Promise<ClaudeCodeStatus> {
+/** Reads back which sizes Model Bridge wrote, without any it cannot have written. */
+export function parseWrittenWindows(value: unknown): WrittenWindows {
+  if (!isRecord(value)) return {};
+  return Object.fromEntries(Object.entries(value).filter((entry): entry is [string, number] => Number.isInteger(entry[1]) && Number(entry[1]) >= SMALLEST_SIZE));
+}
+
+/** With `windows`, says for each of these models what Claude Code goes by; `written` is what Model Bridge wrote. */
+export async function claudeCodeStatus(target: ClaudeCodeTarget, windows?: readonly ModelWindow[], written: WrittenWindows = {}): Promise<ClaudeCodeStatus> {
   try {
     const settings = (await readSettings(target.settingsPath))?.settings;
     const statusLine = settings?.statusLine;
-    return { connected: isConnected(settings, target.baseUrl), ...(isModelBridgeStatusLine(statusLine) ? { statusLine: true } : statusLine !== undefined ? { ownStatusLine: statusLine } : {}) };
+    return {
+      connected: isConnected(settings, target.baseUrl),
+      ...(isModelBridgeStatusLine(statusLine) ? { statusLine: true } : statusLine !== undefined ? { ownStatusLine: statusLine } : {}),
+      ...(windows ? { windows: windows.map((model) => windowStatus(settings ?? {}, model, written)) } : {})
+    };
   } catch { return { connected: false }; }
 }
 
@@ -88,8 +114,9 @@ export async function readClaudeCodeConnection(target: Pick<ClaudeCodeTarget, "s
  * Points Claude Code at the gateway and at the models chosen for its jobs. `backupPath` is the copy of the file as it was before Model Bridge changed it.
  * `previousBaseUrl` is the gateway's address before its port changed: a file that points there is Model Bridge's too.
  * `statusLine` puts Model Bridge's status line in place of any other. Without it, one that is already Model Bridge's gets the current address and any other stays.
+ * `windows` are the models' context windows to write, and `written` those written before; the new `written` is given back.
  */
-export async function connectClaudeCode(target: ClaudeCodeTarget & ModelChoices & { token: string; previousBaseUrl?: string; statusLine?: boolean }): Promise<{ backupPath?: string }> {
+export async function connectClaudeCode(target: ClaudeCodeTarget & ModelChoices & { token: string; previousBaseUrl?: string; statusLine?: boolean; windows?: readonly ModelWindow[]; written?: WrittenWindows }): Promise<{ backupPath?: string; written?: WrittenWindows }> {
   const current = await readSettings(target.settingsPath);
   const settings = current?.settings ?? {};
   const env = envOf(settings);
@@ -104,12 +131,13 @@ export async function connectClaudeCode(target: ClaudeCodeTarget & ModelChoices 
   // A file that is already connected holds the gateway token, so it is never copied.
   const ours = isConnected(settings, target.baseUrl) || (target.previousBaseUrl !== undefined && isConnected(settings, target.previousBaseUrl));
   const backupPath = current && !ours ? await saveCopy(target.settingsPath, current.raw) : undefined;
-  await writeSettings(target.settingsPath, next);
-  return backupPath ? { backupPath } : {};
+  const sized = target.windows && withWindows(next, target.windows, target.written ?? {});
+  await writeSettings(target.settingsPath, sized?.settings ?? next);
+  return { ...(backupPath ? { backupPath } : {}), ...(sized ? { written: sized.written } : {}) };
 }
 
 /** Removes what `connectClaudeCode` added and leaves every other setting alone. `ownStatusLine` is put back in place of Model Bridge's status line. */
-export async function disconnectClaudeCode(target: ClaudeCodeTarget & Pick<ModelChoices, "aliases"> & { ownStatusLine?: unknown }): Promise<{ changed: boolean }> {
+export async function disconnectClaudeCode(target: ClaudeCodeTarget & Pick<ModelChoices, "aliases"> & { ownStatusLine?: unknown; written?: WrittenWindows }): Promise<{ changed: boolean }> {
   const current = await readSettings(target.settingsPath);
   if (!current || !isConnected(current.settings, target.baseUrl)) return { changed: false };
   const env = withJobs(envOf(current.settings), {}, target.aliases ?? []);
@@ -118,7 +146,7 @@ export async function disconnectClaudeCode(target: ClaudeCodeTarget & Pick<Model
   delete env.CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY;
   const headers = headerLines(env.ANTHROPIC_CUSTOM_HEADERS).join("\n");
   if (headers) env.ANTHROPIC_CUSTOM_HEADERS = headers; else delete env.ANTHROPIC_CUSTOM_HEADERS;
-  const next = { ...withoutStatusLine(current.settings, target.ownStatusLine) };
+  const next = { ...withWindows(withoutStatusLine(current.settings, target.ownStatusLine), [], target.written ?? {}).settings };
   if (Object.keys(env).length) next.env = env; else delete next.env;
   await writeSettings(target.settingsPath, next);
   return { changed: true };
@@ -130,6 +158,78 @@ export async function writeStatusLine(target: ClaudeCodeTarget, on: boolean, own
   const next = on ? withStatusLine(settings, target.baseUrl) : withoutStatusLine(settings, ownStatusLine);
   if (next !== settings) await writeSettings(target.settingsPath, next);
 }
+
+/** Writes the models' context windows while Claude Code is connected, and gives back what is written now; undefined while it is not connected. */
+export async function writeContextWindows(target: ClaudeCodeTarget, windows: readonly ModelWindow[], written: WrittenWindows): Promise<WrittenWindows | undefined> {
+  const settings = (await readSettings(target.settingsPath))?.settings;
+  if (!settings || !isConnected(settings, target.baseUrl)) return undefined;
+  const next = withWindows(settings, windows, written);
+  if (next.settings !== settings) await writeSettings(target.settingsPath, next.settings);
+  return next.written;
+}
+
+/**
+ * Puts each model's context window where Claude Code's /autocompact command keeps the size for one model, and takes out those written before that no longer apply.
+ * A size the user set for a model stays, and so does one for all models that is not larger than the window.
+ */
+function withWindows(settings: Settings, models: readonly ModelWindow[], written: WrittenWindows): { settings: Settings; written: WrittenWindows } {
+  const saved = settings.modelSettings ?? {};
+  // Claude Code cannot read it either, and it is not Model Bridge's to repair.
+  if (!isRecord(saved)) return { settings, written: {} };
+  const wanted: WrittenWindows = {};
+  for (const model of models) {
+    const size = sizeFor(model);
+    if (typeof size === "number" && size < (sizeForAll(settings) ?? Infinity)) for (const id of idsOf(model.alias)) wanted[id] = size;
+  }
+  const entries: Settings = { ...saved };
+  const now: WrittenWindows = {};
+  for (const id of new Set([...Object.keys(written), ...Object.keys(wanted)])) {
+    const names = entriesOf(entries, id);
+    const size = names.some((name) => sizeIn(entries[name]) !== undefined && sizeIn(entries[name]) !== written[id]) ? undefined : wanted[id];
+    const place = size === undefined ? undefined : names.includes(id) ? id : names[0] ?? id;
+    for (const name of names) {
+      const entry = entries[name];
+      if (name === place || !isRecord(entry) || entry.autoCompactWindow === undefined || entry.autoCompactWindow !== written[id]) continue;
+      const { autoCompactWindow: _, ...rest } = entry;
+      if (Object.keys(rest).length) entries[name] = rest; else delete entries[name];
+    }
+    if (size === undefined || place === undefined) continue;
+    const entry = entries[place];
+    entries[place] = { ...(isRecord(entry) ? entry : {}), autoCompactWindow: size };
+    now[id] = size;
+  }
+  if (JSON.stringify(entries) === JSON.stringify(saved)) return { settings, written: now };
+  const { modelSettings: _, ...rest } = settings;
+  return { settings: Object.keys(entries).length ? { ...settings, modelSettings: entries } : rest, written: now };
+}
+
+function windowStatus(settings: Settings, model: ModelWindow, written: WrittenWindows): WindowStatus {
+  const { alias, window } = model;
+  const saved = isRecord(settings.modelSettings) ? settings.modelSettings : {};
+  const sizesOf = (id: string) => entriesOf(saved, id).map((name) => sizeIn(saved[name])).filter((size) => size !== undefined);
+  const own = idsOf(alias).flatMap((id) => sizesOf(id).filter((size) => size !== written[id]))[0];
+  if (own !== undefined) return { alias, state: "own", ...(typeof own === "number" ? { size: own } : {}) };
+  const size = sizeFor(model);
+  const forAll = sizeForAll(settings);
+  if (forAll !== undefined && size !== "small" && (typeof size !== "number" || forAll <= size)) return { alias, state: "own", size: forAll };
+  if (typeof size !== "number") return { alias, state: size, ...(size === "small" && window !== undefined ? { size: window } : {}) };
+  return { alias, state: idsOf(alias).every((id) => sizesOf(id).includes(size)) ? "written" : "ready", size };
+}
+
+/** The size to write for a model, or why there is none. */
+function sizeFor({ alias, window }: ModelWindow): number | "unknown" | "small" | "known" {
+  if (CLAUDE_MODEL.test(alias) && (window ?? CLAUDE_SIZE) >= CLAUDE_SIZE) return "known";
+  if (window === undefined) return "unknown";
+  return window < SMALLEST_SIZE ? "small" : window;
+}
+
+/** The IDs a session can run a model under, as Claude Code writes them: the alias when it is chosen for a job, and the one in its picker. */
+function idsOf(alias: string): string[] { return [alias, `${CLAUDE_CODE_MODEL_PREFIX}${alias}`].map((id) => id.toLowerCase()); }
+
+/** The names of a model ID's entries. The user may have written one in another case; of several, Claude Code reads the one in lower case. */
+function entriesOf(saved: Settings, id: string): string[] { return Object.keys(saved).filter((name) => name.toLowerCase() === id); }
+function sizeIn(entry: unknown): unknown { return isRecord(entry) ? entry.autoCompactWindow : undefined; }
+function sizeForAll(settings: Settings): number | undefined { return typeof settings.autoCompactWindow === "number" ? settings.autoCompactWindow : undefined; }
 
 /** Settings the user added to Model Bridge's own status line, such as its padding, stay. */
 function withStatusLine(settings: Settings, baseUrl: string): Settings {

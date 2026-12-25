@@ -18,6 +18,13 @@ process.env.MODEL_BRIDGE_USER_DATA = dataDir;
 // The app writes Claude Code's settings here, never to the real file of whoever runs this.
 const claudeCodeSettings = path.join(dataDir, "claude-code", "settings.json");
 process.env.CLAUDE_CONFIG_DIR = path.dirname(claudeCodeSettings);
+const codeSettings = () => JSON.parse(fs.readFileSync(claudeCodeSettings, "utf8"));
+const appSettings = () => JSON.parse(fs.readFileSync(path.join(dataDir, "settings.json"), "utf8"));
+// As an earlier run would have left it: Claude Code is connected, with the context window of a model that is gone since.
+const connectedBefore = { theme: "dark", env: { ANTHROPIC_BASE_URL: "http://127.0.0.1:4317" } };
+fs.mkdirSync(path.dirname(claudeCodeSettings), { recursive: true });
+fs.writeFileSync(claudeCodeSettings, JSON.stringify({ ...connectedBefore, modelSettings: { "old-model": { autoCompactWindow: 200000 }, "claude-code/old-model": { autoCompactWindow: 200000 } } }));
+fs.writeFileSync(path.join(dataDir, "settings.json"), JSON.stringify({ claudeCodeWindows: { "old-model": 200000, "claude-code/old-model": 200000 } }));
 // Usage totals from six earlier days, as an earlier run of the app would have saved them.
 const usageFile = path.join(dataDir, "usage.json");
 const dayKey = (daysAgo) => { const date = new Date(); date.setDate(date.getDate() - daysAgo); return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`; };
@@ -132,6 +139,12 @@ async function run() {
     assert.equal(await text("#status-text"), "Stopped");
     assert.equal(await page("return document.getElementById('picker-empty').classList.contains('hidden');"), false);
   });
+  await check("when the app opens with Claude Code connected, the context window of a model that is gone is taken out of its settings", async () => {
+    for (let i = 0; i < 50 && "claudeCodeWindows" in appSettings(); i++) await wait(100);
+    assert.deepEqual([codeSettings(), "claudeCodeWindows" in appSettings()], [connectedBefore, false]);
+  });
+  // The steps before "the Configure button" expect Claude Code not to be connected.
+  fs.rmSync(claudeCodeSettings);
   const hiddenParts = (...ids) => page(`return ${JSON.stringify(ids)}.map((id) => document.getElementById(id).classList.contains("hidden"));`);
   await check("a model that keeps failing is set aside by default", async () => {
     assert.equal((await page("return window.modelBridge.getState();")).settings.setAsideFailingModels, true);
@@ -418,9 +431,13 @@ async function run() {
     const env = JSON.parse(fs.readFileSync(claudeCodeSettings, "utf8")).env;
     assert.deepEqual([env.ANTHROPIC_BASE_URL, env.ANTHROPIC_AUTH_TOKEN, env.CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY], ["http://127.0.0.1:4317", token, "1"]);
   });
-  // This run's temporary folder would be in the picture; the usual location is shown instead.
-  await page("document.getElementById('claude-code-path').textContent = 'Settings file: ~/.claude/settings.json.';");
-  await shot("claude-code-cli");
+  /** A picture of the Claude Code page, with `part` of it in the middle. This run's temporary folder would be in it, so the usual location is shown instead. */
+  const codeShot = async (name, part) => {
+    await page("document.getElementById('claude-code-path').textContent = 'Settings file: ~/.claude/settings.json.';");
+    if (part) await page(`document.getElementById('${part}').scrollIntoView({ block: 'center' });`);
+    await shot(name);
+  };
+  await codeShot("claude-code-cli");
   // ---------- which model does each Claude Code job ----------
   const codeEnv = () => JSON.parse(fs.readFileSync(claudeCodeSettings, "utf8")).env ?? {};
   const untilEnv = async (name, value) => {
@@ -467,19 +484,94 @@ async function run() {
     assert.equal(await page("return document.getElementById('cc-jobs-warning').classList.contains('hidden');"), true);
     await choose("cc-fable", ""); await untilEnv("ANTHROPIC_DEFAULT_FABLE_MODEL", undefined);
   });
-  await page("document.getElementById('claude-code-path').textContent = 'Settings file: ~/.claude/settings.json.'; document.getElementById('cc-jobs').scrollIntoView({ block: 'center' });");
-  await shot("claude-code-models");
+  await codeShot("claude-code-models", "cc-jobs");
+  // ---------- context windows ----------
+  /** The sizes in Claude Code's settings for both of a model's IDs: its alias, and the one in Claude Code's picker. */
+  const sizesOf = (alias) => [alias, `claude-code/${alias}`].map((id) => codeSettings().modelSettings?.[id]?.autoCompactWindow ?? null);
+  const untilSizes = async (alias, ...sizes) => {
+    for (let i = 0; i < 80; i++) { if (String(sizesOf(alias)) === String(sizes)) return; await wait(100); }
+    throw new Error(`Timed out waiting for ${alias} to have the sizes ${sizes} in Claude Code's settings; it has ${sizesOf(alias)}.`);
+  };
+  /** What the page says about each model, by the state its row stands for. */
+  const windowRows = () => page("return Object.fromEntries([...document.querySelectorAll('#cc-windows-rows .sc-row')].map((row) => [row.dataset.state, [...row.querySelectorAll('.tag, .btn')].map((item) => item.textContent)]));");
+  const untilListed = (state, label) => until(`[...document.querySelectorAll('#cc-windows-rows [data-state=${state}] :is(.tag, .btn)')].some((item) => item.textContent === ${JSON.stringify(label)})`, `"${label}" to be listed as ${state}`);
+  /** Leaves the page and comes back, which reads Claude Code's settings file again. */
+  const reopenCode = async () => { await tab("models"); await tab("code"); };
+  const setWindow = async (alias, size) => {
+    await tab("models"); await click(`.mm-row[data-alias="${alias}"] [data-action=edit]`);
+    await page(`document.getElementById('m-context').value = '${size}';`); await click("#m-save");
+    await until("document.getElementById('model-modal').classList.contains('hidden')", "the model window to close");
+    await tab("code");
+  };
+  await check("connected, Claude Code's settings hold each model's context window, and the page lists the models without one", async () => {
+    assert.deepEqual(["glm-4.6", "gemini-pro", "qwen3-coder", "kimi-k2"].map(sizesOf), [[200000, 200000], [1000000, 1000000], [null, null], [null, null]]);
+    const { written, small, unknown, ...others } = await windowRows();
+    assert.deepEqual([written, small, others], [["glm-4.6 200,000", "gemini-pro 1,000,000"], ["qwen3-coder 32,768"], {}]);
+    assert.deepEqual(unknown.sort(), ["codestral:22b", "deepseek-r1", "devstral", "gemma3:27b", "kimi-k2", "phi-mini"]);
+  });
+  await check("a model without a context window opens from the page, and the one it is given is written right away", async () => {
+    await page("[...document.querySelectorAll('#cc-windows-rows [data-state=unknown] .btn')].find((item) => item.textContent === 'devstral').click();");
+    assert.deepEqual(await page("return [document.getElementById('m-alias').value, document.activeElement.id];"), ["devstral", "m-context"]);
+    await page("document.getElementById('m-context').value = '262144';"); await click("#m-save");
+    await untilSizes("devstral", 262144, 262144);
+    await untilListed("written", "devstral 262,144");
+    assert.equal(appSettings().claudeCodeWindows.devstral, 262144);
+  });
+  await codeShot("claude-code-context-windows", "cc-windows");
+  await check("a size you set in Claude Code stays when the model's context window changes", async () => {
+    const theirs = codeSettings(); theirs.modelSettings["claude-code/devstral"].autoCompactWindow = 150000;
+    fs.writeFileSync(claudeCodeSettings, JSON.stringify(theirs));
+    await reopenCode(); await untilListed("own", "devstral 150,000");
+    await setWindow("devstral", 128000); await untilSizes("devstral", 128000, 150000);
+  });
+  await check("a model that is switched off, or whose provider is, loses its size until it is on again", async () => {
+    await tab("models");
+    for (const [alias, size, toggle, off, on] of [["glm-4.6", 200000, `document.querySelector('.mm-row[data-alias="glm-4.6"] [data-action=toggle]')`, "Enable", "Disable"], ["gemini-pro", 1000000, `${group("Google Gemini")}.querySelector('[data-action=toggle-group]')`, "Enable group", "Disable group"]]) {
+      await page(`${toggle}.click();`); await until(`${toggle}.textContent === '${off}'`, `${alias} to be off`);
+      assert.deepEqual(sizesOf(alias), [null, null]);
+      await page(`${toggle}.click();`); await until(`${toggle}.textContent === '${on}'`, `${alias} to be on`);
+      assert.deepEqual(sizesOf(alias), [size, size]);
+    }
+  });
+  await check("a model that comes with an imported list gets its size, and loses it when its provider is deleted", async () => {
+    const file = path.join(dataDir, "lab.json");
+    fs.writeFileSync(file, JSON.stringify({ format: "model-bridge-providers", version: 1, exportedAt: "2026-12-01T00:00:00.000Z", providers: [{ ...demo[1], label: "Lab", upstreamBaseUrl: `http://127.0.0.1:${UP}/lab/v1`, models: [model("lab-model", "lab-model", { contextWindow: 131072 })] }] }));
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [file] });
+    dialog.showMessageBox = async () => ({ response: 0 });
+    const { profiles } = await page("return window.modelBridge.importProviders();");
+    assert.deepEqual(sizesOf("lab-model"), [131072, 131072]);
+    await page(`await window.modelBridge.deleteProfile(${JSON.stringify(profiles.find((profile) => profile.label === "Lab").id)});`);
+    assert.deepEqual(sizesOf("lab-model"), [null, null]);
+  });
+  await check("a model and settings saved at the same moment are all kept", async () => {
+    const lmStudio = (await page("return window.modelBridge.getState();")).profiles.find((profile) => profile.label === "LM Studio");
+    const changed = { ...lmStudio, providerPreset: lmStudio.providerId, models: lmStudio.models.map((item) => ({ ...item, contextWindow: 262144 })) };
+    const names = ["minimizeToTray", "liveDiscovery", "disableToolSearch"];
+    const before = appSettings();
+    await page(`const { saveProfile, updateSettings } = window.modelBridge; await Promise.all([saveProfile(${JSON.stringify(changed)}), ...${JSON.stringify(names.map((name) => ({ [name]: !before[name] })))}.map((patch) => updateSettings(patch))]);`);
+    const after = appSettings();
+    assert.deepEqual([names.map((name) => after[name]), after.claudeCodeWindows.devstral, sizesOf("devstral")], [names.map((name) => !before[name]), 262144, [262144, 150000]]);
+    await page(`await window.modelBridge.updateSettings(${JSON.stringify(Object.fromEntries(names.map((name) => [name, before[name]])))});`);
+  });
+  await check("disconnecting takes out every context window except one you set, and connecting writes them again", async () => {
+    await tab("code"); await click("#disconnect-claude-code");
+    await until("document.getElementById('claude-code-state').textContent === 'Not connected'", "Claude Code to show as not connected");
+    assert.deepEqual([codeSettings(), "claudeCodeWindows" in appSettings()], [{ modelSettings: { "claude-code/devstral": { autoCompactWindow: 150000 } } }, false]);
+    assert.deepEqual((await windowRows()).ready, ["glm-4.6 200,000", "gemini-pro 1,000,000"]);
+    fs.writeFileSync(claudeCodeSettings, "{}");
+    await click("#configure-claude-code");
+    await until("document.getElementById('claude-code-state').textContent === 'Connected'", "Claude Code to show as connected");
+    assert.deepEqual([sizesOf("glm-4.6"), sizesOf("devstral")], [[200000, 200000], [262144, 262144]]);
+    await page("location.reload();"); await wait(900);
+    await setWindow("devstral", ""); await untilSizes("devstral", null, null);
+  });
   // ---------- status line ----------
   const { statusLineCommand } = require(path.join(root, "dist", "status-line.js"));
-  const codeSettings = () => JSON.parse(fs.readFileSync(claudeCodeSettings, "utf8"));
-  const appSettings = () => JSON.parse(fs.readFileSync(path.join(dataDir, "settings.json"), "utf8"));
   const ourLine = (port = GATEWAY) => ({ type: "command", command: statusLineCommand(`http://127.0.0.1:${port}`) });
   const ownLine = { type: "command", command: "~/.claude/statusline.sh", padding: 1 };
   const lineSwitch = () => page("return document.getElementById('cc-status-line-on').checked;");
   /** The switch is locked while a change is being saved. */
   const untilLine = async (on, own = false) => { await until(`!document.getElementById('cc-status-line-on').disabled && document.getElementById('cc-status-line-on').checked === ${on} && document.getElementById('cc-status-line-note').textContent.includes('of your own') === ${own}`, `the status line switch to be ${on ? "on" : "off"}${own ? ", with a note about your own" : ""}`); };
-  /** Leaves the page and comes back, which reads Claude Code's settings file again. */
-  const reopenCode = async () => { await tab("models"); await tab("code"); };
   /** Runs the command in Claude Code's settings the way Claude Code does, with the session's data on its standard input. */
   const runStatusLine = (state) => new Promise((resolve, reject) => {
     const gitBash = "C:\\Program Files\\Git\\bin\\bash.exe";
@@ -510,9 +602,7 @@ async function run() {
     assert.equal(response.status, 200); await response.text();
     assert.match(await runStatusLine(state("codestral:22b")), /^codestral:22b on Ollama \| 16K tokens in context \| \$0\.0\d+$/);
   });
-  // The same usual location as above, instead of this run's temporary folder.
-  await page("document.getElementById('claude-code-path').textContent = 'Settings file: ~/.claude/settings.json.'; document.getElementById('cc-status-line').scrollIntoView({ block: 'center' });");
-  await shot("claude-code-status-line");
+  await codeShot("claude-code-status-line", "cc-status-line");
   await check("switched off, the status line is taken out, and one of your own is kept aside and put back", async () => {
     await click("#cc-status-line-on"); await untilLine(false);
     assert.equal(await text("#toast"), "Taken out of Claude Code's settings.");

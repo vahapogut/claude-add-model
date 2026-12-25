@@ -53,7 +53,7 @@ It is the sister project of [antigravity-add-model](https://github.com/vahapogut
 | **One gateway, every provider** | A single gateway serves all enabled providers. Models from Ollama, OpenRouter, Gemini, and the rest can appear in both Claude Desktop and Claude Code. |
 | **Model management** | Add models by hand, or fetch the provider's list and tick the ones you want. Search, edit, duplicate, switch a model or a whole provider on and off, and set the name shown in the picker. |
 | **Connection test** | **Test** sends one short request to the model and shows the answer or the provider's error. |
-| **Per-model limits** | The Claude model it behaves like, the highest effort level, and whether a 1M-context variant is offered. An output token limit and a context window keep each request within what a smaller model accepts. |
+| **Per-model limits** | The Claude model it behaves like, the highest effort level, and whether a 1M-context variant is offered. An output token limit and a context window keep each request within what a smaller model accepts, and Claude Code is [told the context window](#context-windows), so it summarizes a long conversation in time. |
 | **Images for models that cannot read them** | Switch off **Reads images** for a model that cannot read images, and choose one of your models under **Describe images with**. Each image sent to it is then described by that model, and the description goes in its place. With no model chosen, a note says the image was left out, so the provider does not answer with an error. |
 | **Web search for your models** | Claude Code's web search runs only on Anthropic's API. Choose one of your models whose provider can search (OpenAI with the Responses format, Anthropic, Google Gemini, or OpenRouter) under **Search the web with**, and Claude Code's searches run on it, with the pages it found as links. A model whose own provider can search does its own searches. Any other model answers that no search was done, instead of answering from memory. |
 | **Retries and fallbacks** | Network errors, rate limits, and server errors are retried. If a model keeps failing before it starts answering, up to three fallback models are tried in order, across providers. A model that still fails is [set aside](#when-a-model-fails) for a minute, longer if it fails again, so its fallbacks answer without waiting for it. |
@@ -119,6 +119,10 @@ The app screenshots show demo data and are produced by `npm run e2e`, which driv
 **A model for each Claude Code job**
 
 ![Lists for new sessions, subagents, background tasks, and the sonnet, opus, and fable names, each set to one of your models or Not set](assets/claude-code-models.png)
+
+**Each model's context window in Claude Code**
+
+![Context windows section: three models whose size is in Claude Code's settings, five with no context window set, and one under 100,000 tokens](assets/claude-code-context-windows.png)
 
 **Status line for Claude Code**
 
@@ -188,7 +192,7 @@ To keep a copy of your providers and models, or to move them to another computer
 
 To see an estimated cost on the **Usage** page, open a model with **Edit** and enter its input and output prices in USD per million tokens, as your provider lists them. The cached input price is optional; without it, cached input is counted at the input price. Model Bridge has no built-in price list.
 
-Claude Desktop and Claude Code size their requests for the Claude model a route behaves like. For a model that accepts less, open it with **Edit** and enter its **Output token limit** and **Context window**, in tokens, as your provider lists them. A request that asks for more output is lowered to the limit, and to the room the prompt leaves in the window. A prompt that leaves no room for an answer is not sent: the gateway answers with the Anthropic API's "prompt is too long" error, which Claude Code responds to by compacting the conversation. If the model has fallback models, they are tried first. The size of a prompt is estimated from its length, not counted by the provider. Neither client can be told the window of a single model, so a window too small for the client's own instructions and tool list cannot be used.
+Claude Desktop and Claude Code size their requests for the Claude model a route behaves like. For a model that accepts less, open it with **Edit** and enter its **Output token limit** and **Context window**, in tokens, as your provider lists them. A request that asks for more output is lowered to the limit, and to the room the prompt leaves in the window. A prompt that leaves no room for an answer is not sent: the gateway answers with the Anthropic API's "prompt is too long" error, which Claude Code responds to by compacting the conversation. If the model has fallback models, they are tried first. The size of a prompt is estimated from its length, not counted by the provider. Claude Code is also [told the window of each model](#context-windows), from 100,000 tokens up; Claude Desktop cannot be told. A window too small for the client's own instructions and tool list cannot be used.
 
 ### 2. Connect Claude Desktop
 
@@ -227,7 +231,7 @@ The Claude Desktop setup above also configures Code sessions started in Desktop.
 
 #### Claude Code terminal and IDE
 
-1. Start the gateway, then open **Claude Code** in Model Bridge and select **Configure CLI and IDE**. The app merges the gateway URL, local access token, and model discovery settings into `~/.claude/settings.json` (or the directory in `CLAUDE_CONFIG_DIR`, when set). Before connecting, it saves a copy of the file as it was, in the same folder, named `settings.model-bridge-backup-<date>-<time>.json`.
+1. Start the gateway, then open **Claude Code** in Model Bridge and select **Configure CLI and IDE**. The app merges the gateway URL, local access token, model discovery settings, and your models' [context windows](#context-windows) into `~/.claude/settings.json` (or the directory in `CLAUDE_CONFIG_DIR`, when set). Before connecting, it saves a copy of the file as it was, in the same folder, named `settings.model-bridge-backup-<date>-<time>.json`.
 2. Restart the terminal or IDE session. In a terminal, start Claude Code with `claude`, enter `/model`, and choose **More models**. Enabled gateway routes appear there; restart after adding, removing, or renaming a model to refresh the list.
 3. To go back, select **Disconnect** on the same page and restart the session. It removes the settings Model Bridge added and leaves the rest of the file as it is.
 
@@ -246,6 +250,25 @@ On the same page, choose a model for each job Claude Code has. While Claude Code
 | `sonnet`, `opus`, `fable` | `ANTHROPIC_DEFAULT_SONNET_MODEL`, `ANTHROPIC_DEFAULT_OPUS_MODEL`, `ANTHROPIC_DEFAULT_FABLE_MODEL` | A subagent, an agent file, or `/model` asking for that name. |
 
 With no model for new sessions and none picked with `/model`, Claude Code asks for a Claude model that no route answers, and the request fails. Model Bridge lists every such request in **Requests** as **Not routed**, under the ID the client asked for, so a job that still needs a model shows up there. Claude Code itself shows its own message for it, not the gateway's.
+
+#### Context windows
+
+Claude Code summarizes a long conversation before it no longer fits the model. For a model it does not know, it assumes a context window of 1 million tokens and warns about that when it starts. A smaller model is then sent more than it can read, and the conversation is summarized only after a request was refused.
+
+Model Bridge writes the **Context window** you set for each model to Claude Code's settings file, where Claude Code's own [`/autocompact`](https://code.claude.com/docs/en/model-config#set-the-auto-compact-window) command keeps the size for one model. Claude Code then summarizes in time, about 33,000 tokens before the window is full, and `/context` shows the model's real size. While Claude Code is connected, a change to a model is written right away, and sessions you start afterwards use it.
+
+The **Claude Code** page lists your models by the size Claude Code goes by:
+
+| Listed under | What it means |
+|---|---|
+| In Claude Code's settings | The model's context window is written. A model with a 1M-context variant and no window of its own counts as 1 million tokens. |
+| Not in Claude Code's settings yet | **Configure CLI and IDE** writes it. |
+| No context window set | Claude Code assumes 1 million tokens. Select the model to enter its context window, as your provider lists it. |
+| Under 100,000 tokens | Claude Code takes no size this small. It summarizes when Model Bridge answers that the prompt is too long. |
+| Size set by you | Claude Code's settings hold a size of your own for the model, or one for all models that is not larger, and Model Bridge leaves it. |
+| Left to Claude Code | A Claude model that Claude Code knows by name, such as `claude-sonnet-5-5`, and has a size of its own for. |
+
+**Disconnect** removes the sizes Model Bridge wrote and keeps yours.
 
 #### Status line
 
@@ -348,6 +371,7 @@ A problem has a button that opens the page where it is fixed, or starts the gate
 - **Claude Desktop import was verified on a real Windows installation.** The exported configuration was imported successfully, and DeepSeek V4.1 Flash appeared in the Code tab's model picker.
 - **Claude Code CLI was verified on Windows with v2.1.216.** The gateway model appeared in `/model` and successfully answered a terminal prompt. The IDE extension setup has not been tested separately.
 - **The model choices for each Claude Code job were checked with v2.1.345 on Windows**, in `claude -p` runs through the gateway against a simulated provider: new sessions, subagents, the every-subagent box, and the `haiku`, `sonnet`, `opus`, and `fable` names each reached the chosen model. No background task ran in those runs, so that use of the background model was not seen. They were not tried with real providers.
+- **The context windows were checked with v2.1.345 on Windows** through the gateway against a simulated provider. A conversation with a 128,000-token model was summarized at about 94,000 tokens and no request was refused; without the setting, one was refused first. In terminal sessions, `/context` showed each model's own window and the warning about an unknown model was gone.
 - **The status line was checked with v2.1.345 on Windows**, in a terminal session through the gateway against a simulated provider: the model, its context, and the cost showed after the first answer, a fallback was named, and switching the line off and on showed in the open session.
 - **macOS and Linux packages build in CI, but their Claude Desktop and Claude Code sessions have not yet been manually verified on those operating systems.**
 - **The balance check follows each provider's documentation and was tested against simulated providers only.** SiliconFlow is not offered, because it retired the endpoint that reported its balance on 2026-08-14.

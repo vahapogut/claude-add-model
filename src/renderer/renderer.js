@@ -637,6 +637,7 @@ async function saveModel() {
   if (!previous && profile.models.length >= MAX_MODELS) throw new Error(`A provider holds at most ${MAX_MODELS} models.`);
   await saveProfileWith(profile, { models: previous ? profile.models.map((item) => item.desktopModelId === previous ? model : item) : [...profile.models, model] });
   if (previous && previous !== model.desktopModelId) testResults.delete(previous);
+  if ($("sec-code").classList.contains("active")) await refreshClaudeCode();
   editingModel = { profileId: profile.id, alias: model.desktopModelId };
   $("m-alias").value = model.desktopModelId; $("m-provider").disabled = true; $("m-fetch").classList.add("hidden"); $("m-picker").classList.add("hidden"); $("model-modal-title").textContent = "Edit model";
   return { profile, alias: model.desktopModelId, created: !previous, name: model.displayName || model.desktopModelId };
@@ -707,7 +708,31 @@ function renderClaudeCode() {
   $("claude-code-state").className = `tag ${connected ? "tag-green" : "tag-muted"}`;
   $("disconnect-claude-code").disabled = !connected;
   $("claude-code-path").textContent = settingsPath ? `Settings file: ${settingsPath}.` : "";
+  renderWindows();
   renderStatusLine();
+}
+/** What Claude Code goes by for a model's context window: the state, its icon, and what it means. */
+const WINDOW_STATES = [
+  ["written", "ok", "In Claude Code's settings", ""],
+  ["ready", "info", "Not in Claude Code's settings yet", "Configure CLI and IDE writes them."],
+  ["unknown", "warn", "No context window set", "Claude Code assumes 1 million tokens for these. Choose one to set its context window."],
+  ["small", "info", "Under 100,000 tokens", "Claude Code takes no size this small. It summarizes when Model Bridge answers that the prompt is too long."],
+  ["own", "info", "Size set by you", "Claude Code's settings hold a size of your own for these, so Model Bridge leaves it."],
+  ["known", "info", "Left to Claude Code", "Claude Code knows these Claude models by name and has a size of its own for them."]
+];
+function renderWindows() {
+  const windows = state.claudeCode.windows || [];
+  $("cc-windows").classList.toggle("hidden", !windows.length);
+  $("cc-windows-rows").replaceChildren(...WINDOW_STATES.filter(([name]) => windows.some((item) => item.state === name)).map(([name, level, title, detail]) => h("div", { class: "sc-row", dataset: { state: name } },
+    h("span", { class: `sc-icon ${level}`, text: CHECK_ICONS[level] }),
+    h("div", {}, h("div", { class: "sc-title", text: title }), detail ? h("div", { class: "sc-detail", text: detail }) : null,
+      h("div", { class: "window-list" }, windows.filter((item) => item.state === name).map(({ alias, size }) => name === "unknown" ? button(alias, () => openWindowField(alias), { small: true }) : tag(size ? `${alias} ${formatNumber(size)}` : alias, level === "ok" ? "green" : "muted")))))));
+}
+function openWindowField(alias) {
+  const listed = listedModels().find(({ model }) => model.desktopModelId === alias);
+  if (!listed) return;
+  openModelModal({ profileId: listed.profile.id, alias });
+  $("m-context").focus();
 }
 /** While connected the settings file decides, since another status line can be set there from Claude Code. */
 function renderStatusLine() {

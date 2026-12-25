@@ -53,7 +53,7 @@ Aynı işi Google Antigravity için yapan [antigravity-add-model](https://github
 | **Tek gateway, bütün sağlayıcılar** | Tek bir gateway etkin olan bütün sağlayıcılara hizmet eder. Ollama, OpenRouter, Gemini ve diğerlerinin modelleri Claude Desktop ve Claude Code'da listelenebilir. |
 | **Model yönetimi** | Modelleri elle ekle ya da sağlayıcının listesini çekip istediklerini işaretle. Ara, düzenle, çoğalt, tek bir modeli ya da bütün sağlayıcıyı aç kapat, seçicide görünecek adı belirle. |
 | **Bağlantı testi** | **Test** düğmesi modele kısa bir istek gönderir ve yanıtı ya da sağlayıcının hatasını gösterir. |
-| **Model başına sınırlar** | Hangi Claude modeli gibi davranacağı, en yüksek efor düzeyi ve 1M bağlam seçeneğinin sunulup sunulmayacağı. Çıktı token sınırı ve bağlam penceresi, her isteği daha küçük bir modelin kabul ettiği boyutta tutar. |
+| **Model başına sınırlar** | Hangi Claude modeli gibi davranacağı, en yüksek efor düzeyi ve 1M bağlam seçeneğinin sunulup sunulmayacağı. Çıktı token sınırı ve bağlam penceresi, her isteği daha küçük bir modelin kabul ettiği boyutta tutar. Claude Code'a da her modelin [bağlam penceresi](#bağlam-pencereleri) bildirilir, böylece uzun bir sohbeti zamanında özetler. |
 | **Görsel okuyamayan modeller için görseller** | Görsel okuyamayan bir modelde **Reads images** seçeneğini kapat ve **Describe images with** altında modellerinden birini seç. Ona gönderilen her görseli seçtiğin model anlatır ve anlatım görselin yerine gider. Model seçilmezse sağlayıcı hata vermesin diye görselin çıkarıldığını söyleyen bir not gider. |
 | **Modellerin için web araması** | Claude Code'un web araması yalnızca Anthropic'in API'sinde çalışır. **Search the web with** altında, sağlayıcısı arama yapabilen modellerinden birini seç (Responses biçimiyle OpenAI, Anthropic, Google Gemini ya da OpenRouter); Claude Code'un aramaları onunla yapılır ve bulduğu sayfalar bağlantı olarak döner. Sağlayıcısı arama yapabilen bir model kendi aramalarını yapar. Diğer modeller ezberden cevap vermek yerine arama yapılmadığını söyler. |
 | **Yeniden deneme ve yedek model** | Ağ hataları, hız sınırları ve sunucu hataları yeniden denenir. Bir model yanıt vermeye başlamadan hata vermeyi sürdürürse, sırayla en çok üç yedek model denenir. Yedekler başka sağlayıcıdan olabilir. Yeniden denemelerden sonra da hata veren bir model bir dakikalığına kenara alınır, yeniden hata verirse daha uzun süre; bu sürede yedekleri onu beklemeden yanıt verir. **Use again** süreyi erken bitirir, **Settings** içinden kapatılabilir. |
@@ -91,6 +91,10 @@ Uygulama ekran görüntülerindeki veriler demodur. Bunları gerçek uygulamayı
 **Claude Code terminali ve IDE kurulumu**
 
 ![Model Bridge Claude Code sayfasında Desktop ve CLI/IDE için ayrı kurulum yönergeleri](assets/claude-code-cli.png)
+
+**Claude Code'da her modelin bağlam penceresi**
+
+![Bağlam pencereleri bölümü: boyutu Claude Code'un ayarlarında olan üç model, bağlam penceresi girilmemiş beş model ve 100.000 token'ın altında bir model](assets/claude-code-context-windows.png)
 
 **Claude Code için durum satırı**
 
@@ -191,11 +195,19 @@ Yukarıdaki Claude Desktop kurulumu, Desktop içinden başlatılan Code oturumla
 
 #### Claude Code terminali ve IDE
 
-1. Gateway'i başlat. Model Bridge'de **Claude Code** sayfasını açıp **Configure CLI and IDE** düğmesini seç. Uygulama gateway URL'sini, yerel erişim anahtarını ve model keşif ayarlarını `~/.claude/settings.json` dosyasına yazar; `CLAUDE_CONFIG_DIR` tanımlıysa o klasörü kullanır. Bağlamadan önce dosyanın o anki halinin bir kopyasını aynı klasöre `settings.model-bridge-backup-<tarih>-<saat>.json` adıyla kaydeder.
+1. Gateway'i başlat. Model Bridge'de **Claude Code** sayfasını açıp **Configure CLI and IDE** düğmesini seç. Uygulama gateway URL'sini, yerel erişim anahtarını, model keşif ayarlarını ve modellerinin [bağlam pencerelerini](#bağlam-pencereleri) `~/.claude/settings.json` dosyasına yazar; `CLAUDE_CONFIG_DIR` tanımlıysa o klasörü kullanır. Bağlamadan önce dosyanın o anki halinin bir kopyasını aynı klasöre `settings.model-bridge-backup-<tarih>-<saat>.json` adıyla kaydeder.
 2. Terminal veya IDE oturumunu yeniden başlat. Terminalde `claude` komutunu çalıştır, ardından `/model` yazıp **More models** seçeneğini seç. Etkin gateway modelleri listelenir; model ekleyince, kaldırınca veya adını değiştirince listeyi yenilemek için oturumu yeniden başlat.
 3. Geri dönmek için aynı sayfada **Disconnect** düğmesini seç ve oturumu yeniden başlat. Model Bridge'in eklediği ayarlar silinir, dosyanın geri kalanı olduğu gibi kalır.
 
 CLI/IDE bağlantısı Claude Code'un belgelenmiş gateway entegrasyonunu kullanır, tersine mühendislik yapmaz. Bu ayar Claude Desktop'taki Code sekmesine uygulanmaz. Gateway anahtarı Claude Code'un `settings.json` dosyasına düz metin olarak yazılır; dosyayı gizli tut. Yönetilen model izin listesi veya yerleşik seçenekleri değiştiren bir `modelPicker` ayarı CLI/IDE seçicisindeki modelleri etkileyebilir.
+
+#### Bağlam pencereleri
+
+Claude Code uzun bir sohbeti, modele sığmaz hale gelmeden önce özetler. Tanımadığı bir modelin bağlam penceresini 1 milyon token sayar ve açılışta bunun için uyarır. Daha küçük bir modele bu yüzden okuyabileceğinden fazlası gönderilir ve sohbet ancak bir istek reddedildikten sonra özetlenir.
+
+Model Bridge, her model için girdiğin **Context window** değerini Claude Code'un ayar dosyasına, Claude Code'un kendi [`/autocompact`](https://code.claude.com/docs/en/model-config#set-the-auto-compact-window) komutunun tek bir modelin boyutunu tuttuğu yere yazar. Claude Code böylece pencere dolmadan yaklaşık 33.000 token önce özetler ve `/context` modelin gerçek boyutunu gösterir. Claude Code bağlıyken bir modelde yaptığın değişiklik hemen yazılır ve sonradan açtığın oturumlar onu kullanır.
+
+**Claude Code** sayfası modellerini Claude Code'un kullandığı boyuta göre listeler. **No context window set** altındaki bir modeli seçip bağlam penceresini sağlayıcının yazdığı gibi gir. Claude Code 100.000 token'dan küçük bir boyut kabul etmez; böyle bir modelde Model Bridge istemin çok uzun olduğunu bildirince özetler. `claude-sonnet-5-5` gibi adından tanıdığı Claude modellerinde kendi boyutunu kullanır. Dosyada senin belirlediğin bir boyut varsa olduğu gibi kalır. **Disconnect**, Model Bridge'in yazdığı boyutları siler ve seninkileri bırakır.
 
 #### Durum satırı
 
@@ -216,6 +228,7 @@ Gateway kapalıyken satırda `Model Bridge does not answer. Is its gateway runni
 - **Claude abonelik modellerin aynı listede görünmez.** Üçüncü taraf modunda Claude Desktop yalnızca gateway'deki modellerle çalışır. Geri dönmek için Claude Desktop'ın giriş ekranında Claude.ai ile oturum açmayı seç.
 - **Claude Desktop içe aktarması gerçek bir Windows kurulumunda doğrulandı.** Dışa aktarılan yapılandırma başarıyla içe aktarıldı ve DeepSeek V4.1 Flash Code sekmesinin model seçicisinde göründü.
 - **Claude Code CLI, Windows'ta v2.1.216 ile test edildi.** Gateway modeli `/model` listesinde göründü ve terminal isteğine başarıyla yanıt verdi. IDE uzantısı ayrıca test edilmedi.
+- **Bağlam pencereleri, Windows'ta Claude Code v2.1.345 ile denendi**, gateway üzerinden sahte bir sağlayıcıyla. 128.000 token'lık bir modelde sohbet yaklaşık 94.000 token'da özetlendi ve hiçbir istek reddedilmedi; ayar yokken önce bir istek reddedildi. Terminal oturumlarında `/context` her modelin kendi penceresini gösterdi ve tanınmayan model uyarısı çıkmadı.
 - **Durum satırı, Windows'ta Claude Code v2.1.345 ile denendi.** Terminal oturumunda, gateway üzerinden sahte bir sağlayıcıyla: model, bağlam ve maliyet ilk yanıttan sonra göründü, yedek modelin adı yazıldı, anahtarı kapatıp açmak açık oturuma yansıdı.
 - **macOS ve Linux paketleri CI'da oluşturuluyor; ancak Claude Desktop ve Claude Code oturumları bu işletim sistemlerinde henüz elle doğrulanmadı.**
 - **Bakiye kontrolü her sağlayıcının belgelerine göre yazıldı ve yalnızca sahte sağlayıcılarla test edildi.** SiliconFlow sunulmuyor, çünkü bakiyeyi bildiren adresini 2026-08-14'te kapattı.

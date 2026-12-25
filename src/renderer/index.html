@@ -310,7 +310,7 @@
       <div class="form-section">
         <div class="section-head"><div><h3>Claude Code CLI and IDE</h3><p>For a terminal session or an IDE extension, configure Claude Code's documented gateway variables and model discovery here.</p></div><button class="btn" id="open-claude-code-docs" type="button">Official gateway guide</button></div>
         <ol class="steps">
-          <li><span class="step-number">1</span><div><h4>Configure CLI and IDE settings</h4><p>Model Bridge merges the gateway URL, its local access token, and model discovery settings into your Claude Code user settings file, after saving a copy of that file next to it.</p><div class="btn-row"><button class="btn btn-primary" id="configure-claude-code" type="button">Configure CLI and IDE</button><button class="btn" id="disconnect-claude-code" type="button" disabled>Disconnect</button><span class="tag tag-muted" id="claude-code-state">Not connected</span></div><p class="muted"><span id="claude-code-path"></span> <b>Disconnect</b> removes only what Model Bridge added.</p></div></li>
+          <li><span class="step-number">1</span><div><h4>Configure CLI and IDE settings</h4><p>Model Bridge merges the gateway URL, its local access token, model discovery settings, and your models' context windows into your Claude Code user settings file, after saving a copy of that file next to it.</p><div class="btn-row"><button class="btn btn-primary" id="configure-claude-code" type="button">Configure CLI and IDE</button><button class="btn" id="disconnect-claude-code" type="button" disabled>Disconnect</button><span class="tag tag-muted" id="claude-code-state">Not connected</span></div><p class="muted"><span id="claude-code-path"></span> <b>Disconnect</b> removes only what Model Bridge added.</p></div></li>
           <li><span class="step-number">2</span><div><h4>Restart the CLI or IDE session</h4><p>Open <code>/model</code> and choose <b>More models</b>. Enabled gateway models are discovered at startup.</p></div></li>
         </ol>
         <p class="muted">This settings-file setup is for CLI and IDE sessions; it does not configure the Code tab in Claude Desktop. The gateway token is stored as plain text in your Claude Code <code>settings.json</code>, so keep that file private. All CLI and IDE Claude Code API requests use Model Bridge while these settings are enabled.</p>
@@ -332,6 +332,10 @@
             <div class="form-group"><label for="cc-fable">fable</label><select id="cc-fable" data-job="fable"></select></div>
           </div>
         </div>
+      </div>
+      <div class="form-section hidden" id="cc-windows">
+        <div class="section-head"><div><h3>Context windows</h3><p>Claude Code assumes that a model it does not know can read 1 million tokens. Model Bridge gives it the context window you set for each model, so a long conversation is summarized before it no longer fits. While Claude Code is connected, a change is written to its settings file right away, and new sessions use it.</p></div></div>
+        <div id="cc-windows-rows"></div>
       </div>
       <div class="form-section" id="cc-status-line">
         <div class="section-head"><div><h3>Status line</h3><p>A line under Claude Code's prompt in the terminal: which of your models answers, how full its context window is, and what the session has cost at your prices. It also says when a fallback answered instead.</p></div></div>
@@ -459,7 +463,7 @@
       </div>
       <div class="form-row">
         <div class="form-group"><label for="m-max-output">Output token limit</label><input class="mono" id="m-max-output" type="number" min="256" max="1000000" step="1" placeholder="No limit" /><div class="hint">A request that asks for more output tokens is lowered to this.</div></div>
-        <div class="form-group"><label for="m-context">Context window</label><input class="mono" id="m-context" type="number" min="1024" max="10000000" step="1" placeholder="Not set" /><div class="hint">In tokens. A prompt that leaves no room for an answer is refused as too long and not sent.</div></div>
+        <div class="form-group"><label for="m-context">Context window</label><input class="mono" id="m-context" type="number" min="1024" max="10000000" step="1" placeholder="Not set" /><div class="hint">In tokens. Claude Code is told this size, and a prompt that leaves no room for an answer is refused as too long.</div></div>
       </div>
       <div class="check-row">
         <label class="check"><input id="m-enabled" type="checkbox" checked /><span>Enable gateway route</span></label>

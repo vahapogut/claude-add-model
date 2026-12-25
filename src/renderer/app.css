@@ -362,6 +362,8 @@ input[type="search"]::-webkit-search-cancel-button { display: none; }
 .check-row { display: flex; gap: 22px; margin-bottom: 4px; }
 .job-names { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--border); }
 .job-names > .field-label { margin-bottom: 10px; }
+.window-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; }
+.window-list .tag { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .line-example { margin-bottom: 14px; }
 .line-example code { display: block; padding: 10px 14px; border: 1px solid var(--border); border-radius: var(--radiusSm); background: var(--field); color: var(--text); font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere; }
 .check { display: inline-flex; align-items: center; gap: 8px; color: var(--text2); font-size: 12.5px; cursor: pointer; }

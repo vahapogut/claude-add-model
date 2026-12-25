@@ -4,11 +4,11 @@ import { randomBytes } from "node:crypto";
 import { basename, isAbsolute, join } from "node:path";
 import { APP_VERSION, DEFAULT_SETTINGS, type AppSettings, type ClaudeCodeModels, type RequestLogEntry, type ResolvedProfile } from "../config";
 import { desktopGatewayModelId, discoverProviderModels, listCandidates, probeRoute, startGateway, type GatewayHandle } from "../gateway";
-import { deleteProfile, getProfileWithSecret, importProviders, publicProfile, readSettings, readStore, resolveEnabledProfiles, saveProfile, setProfileEnabled, writeClaudeCodeModels, writeGatewayPort, writeImageModel, writeSearchModel, writeSettings, writeStatusLineChoice } from "./store";
+import { deleteProfile, getProfileWithSecret, importProviders, publicProfile, readSettings, readStore, resolveEnabledProfiles, saveProfile, setProfileEnabled, writeClaudeCodeModels, writeClaudeCodeWindows, writeGatewayPort, writeImageModel, writeSearchModel, writeSettings, writeStatusLineChoice } from "./store";
 import { secureStorageAvailable, secureStorageUnavailableMessage } from "./secure-storage";
 import { PROVIDERS } from "../providers";
-import { claudeCodeStatus, connectClaudeCode, disconnectClaudeCode, parseClaudeCodeModels, readClaudeCodeConnection, writeStatusLine, type ClaudeCodeTarget } from "../claude-code";
-import { exampleStatusLine } from "../status-line";
+import { claudeCodeStatus, connectClaudeCode, disconnectClaudeCode, parseClaudeCodeModels, readClaudeCodeConnection, writeContextWindows, writeStatusLine, type ClaudeCodeTarget, type ModelWindow } from "../claude-code";
+import { exampleStatusLine, windowOf } from "../status-line";
 import { UsageHistory } from "../usage";
 import { RELEASES_PAGE, UpdateChecker } from "../update";
 import { buildProviderList, readProviderList } from "../provider-list";
@@ -53,6 +53,8 @@ let gatewayError = "";
 let gatewayPortInUse = false;
 let isQuitting = false;
 let icon: NativeImage | null = null;
+/** Settles when the changes asked for so far are done. */
+let lastChange: Promise<unknown> = Promise.resolve();
 
 if (process.platform === "win32") app.setAppUserModelId("com.desktopmodelbridge.app");
 
@@ -75,6 +77,8 @@ async function boot(): Promise<void> {
   try { await applyLoginItem(); } catch (error) { console.error("Could not update the sign-in launch setting:", error); }
   app.on("activate", showWindow);
   updates.start();
+  // An app that is newer than the connection may have windows to write that the older one did not.
+  void inTurn(syncContextWindows);
   if (!settings.autoStartGateway) return;
   try { if (listCandidates(await resolveEnabledProfiles()).length) await startGatewayNow(); }
   catch (error) { gatewayError = messageOf(error); pushStatus(); }
@@ -269,9 +273,25 @@ async function stopActiveGateway(): Promise<void> {
   pushStatus();
 }
 
+/** Runs a change to the saved providers, the app's settings or Claude Code's after the one before it, so none starts from what another is about to replace. */
+function inTurn<T>(change: () => Promise<T>): Promise<T> {
+  const done = lastChange.then(change);
+  lastChange = done.catch(() => undefined);
+  return done;
+}
+
 /** The running gateway reads this list on every request, so edits apply without a restart. */
 async function syncProfiles(): Promise<void> {
   if (gateway) activeProfiles = await resolveEnabledProfiles();
+}
+
+/** Keeps the context windows in Claude Code's settings the same as the models' while it is connected. When that file cannot be written, what was saved in the app stands. */
+async function syncContextWindows(): Promise<void> {
+  const before = settings.claudeCodeWindows ?? {};
+  try {
+    const written = await writeContextWindows(claudeCodeTarget(), await modelWindows(), before);
+    if (written && JSON.stringify(written) !== JSON.stringify(before)) settings = await writeClaudeCodeWindows(settings, written);
+  } catch (error) { console.error("Could not write the context windows to Claude Code's settings:", error); }
 }
 
 async function publicProfiles() { return (await readStore()).profiles.map(publicProfile); }
@@ -279,6 +299,12 @@ async function publicProfiles() { return (await readStore()).profiles.map(public
 /** Providers whose models a client can use: switched on and, when the provider needs a key, with one saved. */
 async function usableProfiles() {
   return (await readStore()).profiles.filter((profile) => profile.enabled && (profile.auth === "none" || Boolean(profile.secretCiphertext)));
+}
+
+async function usableModels() { return listCandidates((await usableProfiles()).map((profile) => ({ profile }))); }
+
+async function modelWindows(): Promise<ModelWindow[]> {
+  return (await usableModels()).map((model) => { const window = windowOf(model); return { alias: model.route.desktopModelId, ...(window !== undefined ? { window } : {}) }; });
 }
 
 async function buildDesktopConfig(): Promise<Record<string, unknown>> {
@@ -306,6 +332,8 @@ async function buildDesktopConfig(): Promise<Record<string, unknown>> {
 }
 
 function registerIpc(): void {
+  const handleInTurn = (channel: string, listener: Parameters<typeof ipcMain.handle>[1]) => ipcMain.handle(channel, (event, ...args) => inTurn(async () => listener(event, ...args)));
+
   ipcMain.handle("app:state", async (event) => {
     assertTrusted(event);
     return {
@@ -356,28 +384,31 @@ function registerIpc(): void {
     return probeRoute({ resolved, route });
   });
 
-  ipcMain.handle("profile:save", async (event, payload: unknown) => {
+  handleInTurn("profile:save", async (event, payload: unknown) => {
     assertTrusted(event);
     const profile = await saveProfile(payload);
     // A provider that was changed gets tried first again.
     cooldowns.clearProfile(profile.id);
     await syncProfiles();
+    await syncContextWindows();
     return { profile, profiles: await publicProfiles() };
   });
 
-  ipcMain.handle("profile:toggle", async (event, id: string, enabled: boolean) => {
+  handleInTurn("profile:toggle", async (event, id: string, enabled: boolean) => {
     assertTrusted(event);
     await setProfileEnabled(id, enabled === true);
     cooldowns.clearProfile(id);
     await syncProfiles();
+    await syncContextWindows();
     return publicProfiles();
   });
 
-  ipcMain.handle("profile:delete", async (event, id: string) => {
+  handleInTurn("profile:delete", async (event, id: string) => {
     assertTrusted(event);
     await deleteProfile(id);
     cooldowns.clearProfile(id);
     await syncProfiles();
+    await syncContextWindows();
     return publicProfiles();
   });
 
@@ -393,7 +424,7 @@ function registerIpc(): void {
     return true;
   });
 
-  ipcMain.handle("gateway:set-port", async (event, port: unknown) => {
+  handleInTurn("gateway:set-port", async (event, port: unknown) => {
     assertTrusted(event);
     return changeGatewayPort(port);
   });
@@ -458,14 +489,14 @@ function registerIpc(): void {
     });
     const nothingNew = !plan.added.length && !plan.extended.length;
     if (!saved && !nothingNew) return { canceled: true };
-    if (saved) await syncProfiles();
+    if (saved) { await syncProfiles(); await inTurn(syncContextWindows); }
     return {
       canceled: false, providers: plan.added.length, models: [...plan.added, ...plan.extended].reduce((sum, item) => sum + item.models, 0),
       needKey: plan.added.filter((item) => item.needsKey).length, skipped: plan.skipped, profiles: await publicProfiles()
     };
   });
 
-  ipcMain.handle("claude-code:configure", async (event) => {
+  handleInTurn("claude-code:configure", async (event) => {
     assertTrusted(event);
     return configureClaudeCode();
   });
@@ -473,26 +504,27 @@ function registerIpc(): void {
   ipcMain.handle("claude-code:status", async (event) => {
     assertTrusted(event);
     const target = claudeCodeTarget();
-    return { ...await claudeCodeStatus(target), settingsPath: target.settingsPath, statusLineExample: await statusLineExample() };
+    return { ...await claudeCodeStatus(target, await modelWindows(), settings.claudeCodeWindows), settingsPath: target.settingsPath, statusLineExample: await statusLineExample() };
   });
 
-  ipcMain.handle("claude-code:disconnect", async (event) => {
+  handleInTurn("claude-code:disconnect", async (event) => {
     assertTrusted(event);
     const target = claudeCodeTarget();
-    const result = await disconnectClaudeCode({ ...target, aliases: await modelBridgeAliases(settings.claudeCodeModels), ownStatusLine: settings.ownStatusLine });
+    const result = await disconnectClaudeCode({ ...target, aliases: await modelBridgeAliases(settings.claudeCodeModels), ownStatusLine: settings.ownStatusLine, written: settings.claudeCodeWindows ?? {} });
     // It is back in the file, or the user has set another one since.
     if (result.changed && settings.ownStatusLine !== undefined) settings = await writeStatusLineChoice(settings, settings.claudeCodeStatusLine, undefined);
+    if (result.changed && settings.claudeCodeWindows) settings = await writeClaudeCodeWindows(settings, {});
     return { ...result, settings, settingsPath: target.settingsPath };
   });
 
-  ipcMain.handle("claude-code:status-line", async (event, on: unknown) => {
+  handleInTurn("claude-code:status-line", async (event, on: unknown) => {
     assertTrusted(event);
     if (typeof on !== "boolean") throw new Error("The status line choice is invalid.");
     return switchStatusLine(on);
   });
 
   // A choice that is already saved may name a model renamed since, so it is accepted again unchanged.
-  ipcMain.handle("claude-code:models", async (event, choices: unknown) => {
+  handleInTurn("claude-code:models", async (event, choices: unknown) => {
     assertTrusted(event);
     const previous = settings.claudeCodeModels;
     const models = parseClaudeCodeModels(choices, await modelBridgeAliases(previous));
@@ -504,14 +536,14 @@ function registerIpc(): void {
     return { settings, written: connected };
   });
 
-  ipcMain.handle("images:model", async (event, alias: unknown) => {
+  handleInTurn("images:model", async (event, alias: unknown) => {
     assertTrusted(event);
     const routes = (await readStore()).profiles.flatMap((profile) => profile.models);
     settings = await writeImageModel(settings, chooseImageModel(alias, routes));
     return settings;
   });
 
-  ipcMain.handle("search:model", async (event, alias: unknown) => {
+  handleInTurn("search:model", async (event, alias: unknown) => {
     assertTrusted(event);
     settings = await writeSearchModel(settings, chooseSearchModel(alias, (await readStore()).profiles));
     return settings;
@@ -533,7 +565,7 @@ function registerIpc(): void {
   ipcMain.handle("usage:list", (event) => { assertTrusted(event); return usage.rows(); });
   ipcMain.handle("usage:clear", (event) => { assertTrusted(event); usage.clear(); return true; });
 
-  ipcMain.handle("settings:update", async (event, patch: unknown) => {
+  handleInTurn("settings:update", async (event, patch: unknown) => {
     assertTrusted(event);
     const checkedBefore = settings.checkForUpdates;
     settings = await writeSettings(settings, patch);
@@ -578,7 +610,8 @@ async function configureClaudeCode(previousBaseUrl?: string): Promise<{ settings
   // In a file that is already connected, a status line other than Model Bridge's was set since, so it stays.
   const statusLine = settings.claudeCodeStatusLine && !before.connected;
   if (statusLine && !before.statusLine) settings = await writeStatusLineChoice(settings, true, before.ownStatusLine);
-  const result = await connectClaudeCode({ ...target, token: await getLocalGatewayState(), models, aliases: await modelBridgeAliases(models), statusLine, ...(previousBaseUrl ? { previousBaseUrl } : {}) });
+  const { written, ...result } = await connectClaudeCode({ ...target, token: await getLocalGatewayState(), models, aliases: await modelBridgeAliases(models), statusLine, windows: await modelWindows(), written: settings.claudeCodeWindows ?? {}, ...(previousBaseUrl ? { previousBaseUrl } : {}) });
+  if (written) settings = await writeClaudeCodeWindows(settings, written);
   return { settingsPath: target.settingsPath, models: routes.length, settings, ...result };
 }
 
@@ -601,7 +634,7 @@ async function switchStatusLine(on: boolean): Promise<{ settings: AppSettings; w
 
 /** The status line with made-up numbers for the model new sessions start on, or else for the first one clients can use. */
 async function statusLineExample(): Promise<string | undefined> {
-  const models = listCandidates((await usableProfiles()).map((profile) => ({ profile })));
+  const models = await usableModels();
   const example = models.find(({ route }) => route.desktopModelId === settings.claudeCodeModels.main) ?? models[0];
   return example && exampleStatusLine(example);
 }

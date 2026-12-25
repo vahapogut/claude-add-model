@@ -1364,6 +1364,98 @@ const lastSeen = () => seen[seen.length - 1];
     assert.equal((await readConnection(target, "a-newer-token")).tokenMatches, false);
     assert.equal("tokenMatches" in await readConnection(target), false);
   });
+
+  // ---------- context windows in Claude Code's settings ----------
+  const sizes = (target) => read(target).modelSettings;
+  const size = (tokens) => ({ autoCompactWindow: tokens });
+  /** Connects with the models' windows and gives back what Model Bridge has to remember. */
+  const connectWindows = async (target, windows, written) => (await claudeCode().connectClaudeCode({ settingsPath: target.settingsPath, baseUrl: target.baseUrl, token: "gw-token", windows, ...(written ? { written } : {}) })).written;
+
+  await check("claude code: connecting writes each model's context window for both of its IDs, and keeps what is there for a model", async () => {
+    const target = folder("windows", JSON.stringify({ modelSettings: { "claude-opus-5-5": { effortLevel: "high" }, glm: { effortLevel: "low" } } }));
+    const written = await connectWindows(target, [{ alias: "glm", window: 200000 }, { alias: "Qwen3-Coder:480b", window: 262144 }, { alias: "z-ai/glm-5", window: 1000000 }]);
+    // Claude Code reads and writes these under the ID in lower case, one entry for each ID a session can run on.
+    assert.deepEqual(sizes(target), {
+      "claude-opus-5-5": { effortLevel: "high" }, glm: { effortLevel: "low", autoCompactWindow: 200000 }, "claude-code/glm": size(200000),
+      "qwen3-coder:480b": size(262144), "claude-code/qwen3-coder:480b": size(262144), "z-ai/glm-5": size(1000000), "claude-code/z-ai/glm-5": size(1000000)
+    });
+    assert.deepEqual(written, { glm: 200000, "claude-code/glm": 200000, "qwen3-coder:480b": 262144, "claude-code/qwen3-coder:480b": 262144, "z-ai/glm-5": 1000000, "claude-code/z-ai/glm-5": 1000000 });
+  });
+  await check("claude code: no size is written for a model whose window is not known, is too small for Claude Code, or that Claude Code knows better", async () => {
+    const target = folder("windows-none", JSON.stringify({ theme: "dark" }));
+    // Under 100,000 Claude Code ignores the size. A Claude model it shortens at 400,000 by itself, so a larger size would only make long sessions cost more.
+    // It knows a Claude model by its family and version, wherever they are in the name.
+    const none = [{ alias: "deepseek" }, { alias: "local", window: 64000 }, { alias: "edge", window: 99999 }, { alias: "claude-opus-5-5", window: 1000000 }, { alias: "my-Claude-Sonnet-5", window: 400000 }, { alias: "claude-opus-5.5", window: 1000000 }, { alias: "claude-3-7-sonnet", window: 1000000 }];
+    assert.deepEqual(await connectWindows(target, none), {});
+    assert.equal("modelSettings" in read(target), false);
+    await connectWindows(target, [...none, { alias: "enough", window: 100000 }, { alias: "claude-haiku-5-5", window: 200000 }, { alias: "claude-sonnet-api", window: 1000000 }]);
+    assert.deepEqual(sizes(target), { enough: size(100000), "claude-code/enough": size(100000), "claude-haiku-5-5": size(200000), "claude-code/claude-haiku-5-5": size(200000), "claude-sonnet-api": size(1000000), "claude-code/claude-sonnet-api": size(1000000) });
+  });
+  await check("claude code: a size the user set for a model stays, however the ID is written, and so does a smaller one for all models", async () => {
+    const own = { "claude-code/glm": size(150000), kimi: size("auto"), "GLM-4.6": size(120000), MiniMax: { effortLevel: "high" } };
+    const target = folder("windows-own", JSON.stringify({ modelSettings: own }));
+    const written = await connectWindows(target, [{ alias: "glm", window: 200000 }, { alias: "kimi", window: 256000 }, { alias: "glm-4.6", window: 200000 }, { alias: "minimax", window: 204800 }]);
+    // Of two spellings Claude Code reads the one in lower case, so an entry that is there is added to instead of adding a second.
+    assert.deepEqual(sizes(target), { ...own, glm: size(200000), "claude-code/kimi": size(256000), "claude-code/glm-4.6": size(200000), MiniMax: { effortLevel: "high", autoCompactWindow: 204800 }, "claude-code/minimax": size(204800) });
+    assert.deepEqual(Object.keys(written).sort(), ["claude-code/glm-4.6", "claude-code/kimi", "claude-code/minimax", "glm", "minimax"]);
+    const general = folder("windows-general", JSON.stringify({ autoCompactWindow: 150000 }));
+    await connectWindows(general, [{ alias: "glm", window: 200000 }, { alias: "deepseek", window: 128000 }]);
+    assert.deepEqual([read(general).autoCompactWindow, sizes(general)], [150000, { deepseek: size(128000), "claude-code/deepseek": size(128000) }]);
+  });
+  await check("claude code: while connected a changed window is written, a model that is gone loses its size, and one the user has set since stays", async () => {
+    const { writeContextWindows } = claudeCode();
+    const target = folder("windows-sync", mine);
+    const before = await connectWindows(target, [{ alias: "glm", window: 200000 }, { alias: "kimi", window: 256000 }, { alias: "gone", window: 128000 }]);
+    const changed = read(target); changed.modelSettings["claude-code/kimi"] = size(180000); changed.modelSettings.gone.effortLevel = "low";
+    fs.writeFileSync(target.settingsPath, JSON.stringify(changed));
+    const after = await writeContextWindows(target, [{ alias: "glm", window: 131072 }, { alias: "kimi", window: 262144 }], before);
+    assert.deepEqual(sizes(target), { glm: size(131072), "claude-code/glm": size(131072), kimi: size(262144), "claude-code/kimi": size(180000), gone: { effortLevel: "low" } });
+    assert.deepEqual(after, { glm: 131072, "claude-code/glm": 131072, kimi: 262144 });
+    assert.equal(copies(target).length, 1, "the connected file holds the gateway token, so it is not copied");
+  });
+  await check("claude code: the settings file is not written again when no window changed, nor at all while Claude Code is not connected", async () => {
+    const { writeContextWindows } = claudeCode();
+    const target = folder("windows-same", "{}");
+    const windows = [{ alias: "glm", window: 200000 }, { alias: "deepseek" }];
+    const written = await connectWindows(target, windows);
+    const asTheUserWroteIt = JSON.stringify(read(target), null, "\t");
+    fs.writeFileSync(target.settingsPath, asTheUserWroteIt);
+    assert.deepEqual(await writeContextWindows(target, windows, written), written);
+    assert.equal(fs.readFileSync(target.settingsPath, "utf8"), asTheUserWroteIt);
+    const missing = folder("windows-missing"), other = folder("windows-other", JSON.stringify({ env: { ANTHROPIC_BASE_URL: "https://other.example" } }));
+    for (const away of [missing, other]) assert.equal(await writeContextWindows(away, windows, {}), undefined);
+    assert.deepEqual([fs.readdirSync(missing.dir), read(other)], [[], { env: { ANTHROPIC_BASE_URL: "https://other.example" } }]);
+  });
+  await check("claude code: connecting without the models' windows leaves the sizes as they are, and one Claude Code cannot read is not repaired", async () => {
+    const target = folder("windows-kept", "{}");
+    await connectWindows(target, [{ alias: "glm", window: 200000 }]);
+    await connectWith(target, { main: "glm" }, ALIASES);
+    assert.deepEqual(sizes(target), { glm: size(200000), "claude-code/glm": size(200000) });
+    const odd = folder("windows-odd", JSON.stringify({ modelSettings: "x" }));
+    assert.deepEqual([await connectWindows(odd, [{ alias: "glm", window: 200000 }]), sizes(odd)], [{}, "x"]);
+  });
+  await check("claude code: disconnecting takes out the sizes Model Bridge wrote and keeps the user's own", async () => {
+    const off = (target, written) => claudeCode().disconnectClaudeCode({ settingsPath: target.settingsPath, baseUrl: target.baseUrl, written });
+    const alone = folder("windows-off", JSON.stringify({ theme: "dark" }));
+    await off(alone, await connectWindows(alone, [{ alias: "glm", window: 200000 }]));
+    assert.deepEqual(read(alone), { theme: "dark" });
+    const theirs = { modelSettings: { glm: { effortLevel: "high" }, "claude-code/kimi": size(150000), "claude-opus-5-5": size(500000) } };
+    const target = folder("windows-off-own", JSON.stringify(theirs));
+    await off(target, await connectWindows(target, [{ alias: "glm", window: 200000 }, { alias: "kimi", window: 256000 }]));
+    assert.deepEqual(read(target), theirs);
+  });
+  await check("claude code: the status says for each model what Claude Code goes by, or why Model Bridge wrote no size", async () => {
+    const windows = [{ alias: "glm", window: 200000 }, { alias: "kimi", window: 256000 }, { alias: "minimax", window: 204800 }, { alias: "deepseek" }, { alias: "mistral" }, { alias: "local", window: 32768 }, { alias: "claude-opus-5-5", window: 1000000 }, { alias: "claude-sonnet-4.5" }, { alias: "claude-sonnet-api" }];
+    const states = async (target, written) => (await claudeCode().claudeCodeStatus({ settingsPath: target.settingsPath, baseUrl: target.baseUrl }, windows, written)).windows;
+    const target = folder("windows-status", JSON.stringify({ modelSettings: { "claude-code/kimi": size(150000), minimax: size("auto"), mistral: size(128000) } }));
+    const rest = [{ alias: "kimi", state: "own", size: 150000 }, { alias: "minimax", state: "own" }, { alias: "deepseek", state: "unknown" }, { alias: "mistral", state: "own", size: 128000 }, { alias: "local", state: "small", size: 32768 }, { alias: "claude-opus-5-5", state: "known" }, { alias: "claude-sonnet-4.5", state: "known" }, { alias: "claude-sonnet-api", state: "unknown" }];
+    assert.deepEqual(await states(target, {}), [{ alias: "glm", state: "ready", size: 200000 }, ...rest]);
+    const written = await connectWindows(target, windows);
+    assert.deepEqual(await states(target, written), [{ alias: "glm", state: "written", size: 200000 }, ...rest]);
+    // A size the user set for all models counts for those with a larger window, and for those without one.
+    fs.writeFileSync(target.settingsPath, JSON.stringify({ autoCompactWindow: 150000 }));
+    assert.deepEqual((await states(target, {})).map(({ state, size: tokens }) => [state, tokens]), [["own", 150000], ["own", 150000], ["own", 150000], ["own", 150000], ["own", 150000], ["small", 32768], ["own", 150000], ["own", 150000], ["own", 150000]]);
+  });
   // ---------- gateway port ----------
   const portModule = () => require(path.join(__dirname, "..", "dist", "port.js"));
   const listenOn = (port) => new Promise((resolve, reject) => { const server = http.createServer(); server.once("error", reject); server.listen(port, "127.0.0.1", () => resolve(server)); });
@@ -1423,6 +1515,22 @@ const lastSeen = () => seen[seen.length - 1];
       assert.equal(start.gatewayPort, 4317, "the settings it was given are not changed");
       const switched = await store.writeSettings(moved, { gatewayPort: 80, launchAtLogin: true });
       assert.deepEqual([switched.gatewayPort, switched.launchAtLogin, saved().gatewayPort], [4400, true, 4400]);
+    } finally { fs.rmSync(userData, { recursive: true, force: true }); }
+  });
+  await check("claude code: what Model Bridge wrote is saved with its own settings, kept by the switches, and read back without values it cannot have written", async () => {
+    const userData = fs.mkdtempSync(path.join(os.tmpdir(), "model-bridge-smoke-windows-"));
+    try {
+      const store = settingsStore(userData);
+      const file = path.join(userData, "settings.json");
+      assert.equal("claudeCodeWindows" in await store.readSettings(), false);
+      const noted = await store.writeClaudeCodeWindows(await store.readSettings(), { glm: 200000, "claude-code/glm": 200000 });
+      assert.deepEqual((await store.writeSettings(noted, { minimizeToTray: false, claudeCodeWindows: { glm: 1 } })).claudeCodeWindows, { glm: 200000, "claude-code/glm": 200000 });
+      assert.deepEqual((await store.readSettings()).claudeCodeWindows, { glm: 200000, "claude-code/glm": 200000 });
+      fs.writeFileSync(file, JSON.stringify({ minimizeToTray: false, claudeCodeWindows: { glm: 200000, a: "200000", b: 1.5, c: null, d: 64000 } }));
+      const read = await store.readSettings();
+      assert.deepEqual([read.claudeCodeWindows, read.minimizeToTray], [{ glm: 200000 }, false]);
+      assert.equal("claudeCodeWindows" in await store.writeClaudeCodeWindows(read, {}), false, "nothing written, nothing to remember");
+      assert.equal("claudeCodeWindows" in JSON.parse(fs.readFileSync(file, "utf8")), false);
     } finally { fs.rmSync(userData, { recursive: true, force: true }); }
   });
 

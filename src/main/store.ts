@@ -2,7 +2,7 @@ import { app, safeStorage } from "electron";
 import { randomUUID } from "node:crypto";
 import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { parseClaudeCodeModels } from "../claude-code";
+import { parseClaudeCodeModels, parseWrittenWindows, type WrittenWindows } from "../claude-code";
 import { DEFAULT_SETTINGS, type AppSettings, type ClaudeCodeModels, type ModelRoute, type ProviderProfile, type ResolvedProfile } from "../config";
 import { isRecord, parseAuth, parseFormat, parseHeaders, parseInteger, parseModels, planImport, textField, validateUpstreamUrl, type ImportPlan } from "../provider-list";
 import { secureStorageAvailable, secureStorageUnavailableMessage } from "./secure-storage";
@@ -139,7 +139,8 @@ export async function readSettings(): Promise<AppSettings> {
     let gatewayPort = DEFAULT_SETTINGS.gatewayPort;
     try { gatewayPort = parseGatewayPort(isRecord(parsed) ? parsed.gatewayPort ?? gatewayPort : gatewayPort); } catch { /* a port that is not allowed is replaced by the default */ }
     const ownStatusLine = isRecord(parsed) ? parsed.ownStatusLine : undefined;
-    return { ...mergeSettings(DEFAULT_SETTINGS, parsed), gatewayPort, claudeCodeModels, ...(ownStatusLine !== undefined ? { ownStatusLine } : {}), ...(imageModel ? { imageModel } : {}), ...(searchModel ? { searchModel } : {}) };
+    const claudeCodeWindows = parseWrittenWindows(isRecord(parsed) ? parsed.claudeCodeWindows : undefined);
+    return { ...mergeSettings(DEFAULT_SETTINGS, parsed), gatewayPort, claudeCodeModels, ...(ownStatusLine !== undefined ? { ownStatusLine } : {}), ...(Object.keys(claudeCodeWindows).length ? { claudeCodeWindows } : {}), ...(imageModel ? { imageModel } : {}), ...(searchModel ? { searchModel } : {}) };
   } catch { return { ...DEFAULT_SETTINGS }; }
 }
 
@@ -160,6 +161,14 @@ export async function writeClaudeCodeModels(current: AppSettings, claudeCodeMode
 export async function writeStatusLineChoice(current: AppSettings, claudeCodeStatusLine: boolean, ownStatusLine: unknown): Promise<AppSettings> {
   const { ownStatusLine: _, ...rest } = current;
   const next: AppSettings = { ...rest, claudeCodeStatusLine, ...(ownStatusLine !== undefined ? { ownStatusLine } : {}) };
+  await writeJson(settingsPath(), next);
+  return next;
+}
+
+/** Saves which context windows Model Bridge has written to Claude Code's settings. */
+export async function writeClaudeCodeWindows(current: AppSettings, written: WrittenWindows): Promise<AppSettings> {
+  const { claudeCodeWindows: _, ...rest } = current;
+  const next: AppSettings = Object.keys(written).length ? { ...rest, claudeCodeWindows: written } : rest;
   await writeJson(settingsPath(), next);
   return next;
 }
